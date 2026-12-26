@@ -266,32 +266,22 @@ class FallbackHashTokenizer:
 
 
 class AlbertFastTokenizer:
-    """Thin zero-PyTorch wrapper over Hugging Face ``tokenizers.Tokenizer`` JSON or SPM."""
+    """Thin wrapper over Hugging Face ``tokenizers`` (supports both v0.x and v1.x)."""
 
     def __init__(self, tokenizer_path: str | Path) -> None:
-        import json
         from tokenizers import Tokenizer
 
-        path = Path(tokenizer_path)
-        self._tok = Tokenizer.from_file(str(path))
-
-        # Support tokenizers versions with/without Tokenizer.token_to_id()
-        vocab: dict[str, int] = {}
-        if not hasattr(self._tok, "token_to_id"):
-            if hasattr(self._tok, "get_vocab"):
-                vocab = self._tok.get_vocab(with_added_tokens=True)
-            else:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                for item in raw.get("added_tokens", []):
-                    vocab[str(item["content"])] = int(item["id"])
-
-        def _tid(token: str, default: int) -> int:
-            val = self._tok.token_to_id(token) if hasattr(self._tok, "token_to_id") else vocab.get(token)
-            return default if val is None else int(val)
-
-        self.pad_token_id = _tid("<pad>", 0)
-        self.cls_token_id = _tid("[CLS]", 2)
-        self.sep_token_id = _tid("[SEP]", 3)
+        tok = Tokenizer.from_file(str(tokenizer_path))
+        # tokenizers v1.0+ separates mutable Tokenizer from read-only CompiledTokenizer.
+        if callable(getattr(tok, "compile", None)):
+            tok = tok.compile()
+        self._tok = tok
+        self.pad_token_id = self._tok.token_to_id("<pad>")
+        self.pad_token_id = 0 if self.pad_token_id is None else int(self.pad_token_id)
+        self.cls_token_id = self._tok.token_to_id("[CLS]")
+        self.cls_token_id = 2 if self.cls_token_id is None else int(self.cls_token_id)
+        self.sep_token_id = self._tok.token_to_id("[SEP]")
+        self.sep_token_id = 3 if self.sep_token_id is None else int(self.sep_token_id)
 
     def encode_piece(self, piece: str) -> list[int]:
         enc = self._tok.encode(piece, add_special_tokens=False)
