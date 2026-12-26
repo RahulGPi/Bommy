@@ -1,6 +1,6 @@
 """Indian-English number, currency, phone, date, time, and percentage expansion.
 
-Follows the exact rules in ``docs/REQUIREMENTS.md`` Section 1.1:
+Normalization rules:
 - Indian 3-2-2 numbering scale (thousand, lakh, crore)
 - Currency (₹, Rs., Rs, INR) with singular/plural rupee agreement
 - Digit-by-digit Indian phone-number groupings with comma pauses

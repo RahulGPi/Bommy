@@ -1,7 +1,7 @@
 """Pure-NumPy inverse STFT matching ``torch.istft(..., center=True)``.
 
-Kept in a PyTorch-free module so offline CPU ONNX inference (``src/tts/infer.py``)
-runs strictly on ``onnxruntime + numpy + scipy`` with zero PyTorch import overhead.
+Kept in a PyTorch-free module so offline CPU ONNX inference runs strictly on
+``onnxruntime + numpy + scipy``.
 """
 
 from __future__ import annotations

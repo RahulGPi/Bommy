@@ -1,8 +1,4 @@
-"""Closed 5-tag casual prosody & non-speech tag contract.
-
-Single source of truth shared by ``src.text_norm`` and ``src.data`` per
-``docs/REQUIREMENTS.md`` Section 1.2.
-"""
+"""Closed 5-tag prosody and non-speech marker specification."""
 
 from __future__ import annotations
 

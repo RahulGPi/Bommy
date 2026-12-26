@@ -1,7 +1,4 @@
-"""Deterministic, architecture-agnostic Indian-English text normalizer.
-
-Implements every rule in ``docs/REQUIREMENTS.md`` Sections 1.1, 1.2, and 1.3.
-"""
+"""Deterministic Indian English text normalizer."""
 
 from __future__ import annotations
 
@@ -19,7 +16,7 @@ from runtime.text_norm.numbers import (
 )
 from runtime.text_norm.tags import mask_and_validate_tags, restore_tags
 
-# Honorific expansions per docs/REQUIREMENTS.md Section 1.1
+# Honorific expansions
 _HONORIFICS: dict[str, str] = {
     "dr": "doctor",
     "mr": "mister",
@@ -37,7 +34,7 @@ _WIFI_HYPHEN_RE = re.compile(r"\bwi-fi\b", re.IGNORECASE)
 _AMPERSAND_RE = re.compile(r"\s*&\s*")
 
 # Unit map: abbreviation -> (singular, plural)
-# NOTE: Casual 'sec' / 'secs' is intentionally NOT expanded per docs/REQUIREMENTS.md.
+# NOTE: Casual 'sec' / 'secs' is intentionally preserved as spoken shorthand.
 _UNITS: dict[str, tuple[str, str]] = {
     "min": ("minute", "minutes"),
     "mins": ("minute", "minutes"),

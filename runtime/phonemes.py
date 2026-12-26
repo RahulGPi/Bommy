@@ -1,19 +1,8 @@
-"""Stress-preserving Indian-English G2P, blank interleaving & word2ph alignment (V2).
+"""Stress-preserving phoneme inventory, lexical lookup, and subword tokenizer wrappers.
 
-Fixes V1 fluency root causes (FP-01, FP-02, FP-03 in docs/V2_OPTION4_FAILURE_AUDIT.md):
-  1. Preserves CMUdict primary (3), secondary (2), and unstressed (1) vowel stress as a
-     parallel ``stress_ids`` tensor so every acoustic phoneme maps to real sound frames
-     (zero fake stress-symbol duration frames in MAS).
-  2. Uses blank-token interleaving (``[<bos>, <blank>, p1, <blank>, ..., <eos>]``) and
-     parallel ``word_boundary_ids`` instead of forcing >=1-frame silent ``<sp>`` gaps
-     between connected words — allowing smooth co-articulation while letting ``<blank>``
-     expand into syntactic pauses wherever ALBERT + WavLM dictate.
-  3. Produces exact ``word2ph`` index mappings (``ph_to_albert_idx``) aligning every
-     phoneme and adjacent blank to its corresponding ALBERT-base-v2 SentencePiece subword
-     token (BERT-VITS2 / MeloTTS mechanism, Apache 2.0, zero GPLv3 espeak-ng, zero OOV).
-  4. Zero PyTorch or Transformers runtime requirement: uses lightweight ``tokenizers``
-     (fast Rust SentencePiece/Tokenizer JSON) or deterministic whitespace-hash fallback
-     for offline unit testing.
+Maintains a closed 55-token vocabulary (special tokens, 39 IPA phonemes, punctuation,
+and paralinguistic markers) paired with parallel lexical stress IDs (0..3) and
+word-boundary IDs (0..4), aligned to ALBERT SentencePiece subword tokens.
 """
 
 from __future__ import annotations
@@ -25,7 +14,7 @@ from typing import Any, Protocol, Sequence
 
 from runtime.text_norm.g2p import (
     ARPABET_TO_IPA,
-    INDIAN_OVERRIDES,
+    PRONUNCIATION_LEXICON,
     PHONEME_TOKENS,
     PHONEME_TOKENS_TUPLE,
     PUNCT_TOKENS_TUPLE,
@@ -40,16 +29,16 @@ from runtime.text_norm.g2p import (
 from runtime.text_norm.normalizer import normalize as normalize_text
 
 # ---------------------------------------------------------------------------
-# Closed 55-token V2 vocabulary (adds <blank> for MAS/CTC interleaving)
+# Closed 55-token phoneme and control vocabulary
 # ---------------------------------------------------------------------------
 
 PAD_TOKEN: str = "<pad>"
 BLANK_TOKEN: str = "<blank>"
 BOS_TOKEN: str = "<bos>"
 EOS_TOKEN: str = "<eos>"
-SPACE_TOKEN: str = "<sp>"  # Reserved for optional explicit pause/legacy compat
+SPACE_TOKEN: str = "<sp>"  # Explicit pause token
 
-SPECIAL_TOKENS_V2: tuple[str, ...] = (
+SPECIAL_TOKENS: tuple[str, ...] = (
     PAD_TOKEN,
     BLANK_TOKEN,
     BOS_TOKEN,
@@ -57,24 +46,24 @@ SPECIAL_TOKENS_V2: tuple[str, ...] = (
     SPACE_TOKEN,
 )
 
-VOCAB_V2: tuple[str, ...] = (
-    SPECIAL_TOKENS_V2
+VOCAB: tuple[str, ...] = (
+    SPECIAL_TOKENS
     + PHONEME_TOKENS_TUPLE
     + PUNCT_TOKENS_TUPLE
     + TAG_TOKENS_TUPLE
 )
 
-TOKEN_TO_ID_V2: dict[str, int] = {tok: i for i, tok in enumerate(VOCAB_V2)}
-ID_TO_TOKEN_V2: dict[int, str] = {i: tok for i, tok in enumerate(VOCAB_V2)}
-VOCAB_V2_SIZE: int = len(VOCAB_V2)
+TOKEN_TO_ID: dict[str, int] = {tok: i for i, tok in enumerate(VOCAB)}
+ID_TO_TOKEN: dict[int, str] = {i: tok for i, tok in enumerate(VOCAB)}
+VOCAB_SIZE: int = len(VOCAB)
 
-PAD_ID_V2: int = TOKEN_TO_ID_V2[PAD_TOKEN]
-BLANK_ID_V2: int = TOKEN_TO_ID_V2[BLANK_TOKEN]
-BOS_ID_V2: int = TOKEN_TO_ID_V2[BOS_TOKEN]
-EOS_ID_V2: int = TOKEN_TO_ID_V2[EOS_TOKEN]
-SPACE_ID_V2: int = TOKEN_TO_ID_V2[SPACE_TOKEN]
+PAD_ID: int = TOKEN_TO_ID[PAD_TOKEN]
+BLANK_ID: int = TOKEN_TO_ID[BLANK_TOKEN]
+BOS_ID: int = TOKEN_TO_ID[BOS_TOKEN]
+EOS_ID: int = TOKEN_TO_ID[EOS_TOKEN]
+SPACE_ID: int = TOKEN_TO_ID[SPACE_TOKEN]
 
-assert VOCAB_V2_SIZE == 55, f"Expected VOCAB_V2_SIZE=55, got {VOCAB_V2_SIZE}"
+assert VOCAB_SIZE == 55, f"Expected VOCAB_SIZE=55, got {VOCAB_SIZE}"
 
 # Canonical 15 IPA vowels (stress-bearing nuclei)
 VOWEL_IPA: frozenset[str] = frozenset(
@@ -182,15 +171,15 @@ def word_to_ipa_and_stress(word: str) -> tuple[tuple[str, ...], tuple[int, ...]]
         return (), ()
 
     # 1. Explicit Indian-English override lexicon (with Indian-English vowel stress)
-    if key in INDIAN_OVERRIDES:
-        ph = INDIAN_OVERRIDES[key]
+    if key in PRONUNCIATION_LEXICON:
+        ph = PRONUNCIATION_LEXICON[key]
         return ph, _assign_heuristic_stress(ph)
 
     # 2. Possessive 's on override lexicon
     if key.endswith("'s") and len(key) > 2:
         stem = key[:-2]
-        if stem in INDIAN_OVERRIDES:
-            base_ph = INDIAN_OVERRIDES[stem]
+        if stem in PRONUNCIATION_LEXICON:
+            base_ph = PRONUNCIATION_LEXICON[stem]
             base_st = _assign_heuristic_stress(base_ph)
             full_ph = _append_possessive_s(base_ph)
             extra = full_ph[len(base_ph) :]
@@ -220,8 +209,8 @@ def word_to_ipa_and_stress(word: str) -> tuple[tuple[str, ...], tuple[int, ...]]
     # 6. Plural / 3rd-person -s stem fallback
     if key.endswith("s") and len(key) > 3 and not key.endswith("ss"):
         stem = key[:-1]
-        if stem in INDIAN_OVERRIDES:
-            base_ph = INDIAN_OVERRIDES[stem]
+        if stem in PRONUNCIATION_LEXICON:
+            base_ph = PRONUNCIATION_LEXICON[stem]
             base_st = _assign_heuristic_stress(base_ph)
             full_ph = _append_possessive_s(base_ph)
             extra = full_ph[len(base_ph) :]
@@ -293,35 +282,13 @@ class AlbertFastTokenizer:
         return ids if ids else [1]  # <unk>
 
 
-class AlbertTransformersTokenizer:
-    """Wrapper over ``transformers.AutoTokenizer`` (for Colab training / export)."""
-
-    def __init__(self, model_name: str = "albert/albert-base-v2") -> None:
-        from transformers import AutoTokenizer
-
-        self._tok = AutoTokenizer.from_pretrained(model_name, use_fast=True)
-        self.pad_token_id = int(self._tok.pad_token_id or 0)
-        self.cls_token_id = int(self._tok.cls_token_id or 2)
-        self.sep_token_id = int(self._tok.sep_token_id or 3)
-
-    def encode_piece(self, piece: str) -> list[int]:
-        ids = self._tok.encode(piece, add_special_tokens=False)
-        return [int(i) for i in ids] if ids else [int(self._tok.unk_token_id or 1)]
-
-    def save_fast_json(self, out_path: str | Path) -> Path:
-        """Save standalone ``tokenizer.json`` for zero-PyTorch ONNX runtime."""
-        out = Path(out_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        self._tok.backend_tokenizer.save(str(out))
-        return out
-
 
 @dataclass(frozen=True)
-class V2FrontendOutput:
+class FrontendInputs:
     """Complete front-end payload linking stress-marked phonemes to ALBERT subwords."""
 
     normalized_text: str
-    phoneme_ids: list[int]          # [T_ph] blank-interleaved with <bos>/<eos>
+    phoneme_ids: list[int]          # [T_ph] token IDs bounded by <bos>/<eos>
     stress_ids: list[int]           # [T_ph] 0..3
     word_boundary_ids: list[int]    # [T_ph] 0..4
     albert_input_ids: list[int]     # [T_sub] [CLS] ... [SEP]
@@ -336,127 +303,3 @@ def _word_boundary_seq(n_phones: int) -> list[int]:
     if n_phones == 1:
         return [WB_SINGLE]
     return [WB_START] + [WB_INTERIOR] * (n_phones - 2) + [WB_END]
-
-
-def text_to_v2_inputs(
-    text: str,
-    *,
-    tokenizer: SubwordTokenizer | None = None,
-    normalize: bool = True,
-    strict_tags: bool = False,
-    intersperse_blank: bool = True,
-    strip_pause_tags: bool = False,
-) -> V2FrontendOutput:
-    """Convert raw Indian-English text into stress-marked blank-interleaved V2 inputs.
-
-    Produces exact ``ph_to_albert_idx`` mapping each phoneme (and its adjacent blank)
-    proportionally across its surface word's ALBERT subword indices so ONNX uses a
-    single static-safe ``Gather`` op with zero loops.
-    """
-    tok = tokenizer if tokenizer is not None else FallbackHashTokenizer()
-    processed = normalize_text(text, strict_tags=strict_tags) if normalize else text
-    if strip_pause_tags:
-        processed = re.sub(r"\[(?:short_pause|pause)\]", " ", processed)
-        processed = re.sub(r"\s+", " ", processed).strip()
-
-    scanned: list[tuple[str, str]] = []
-    for match in _SCAN_RE.finditer(processed):
-        tag_tok, ellipsis_tok, punct_tok, word_tok = match.groups()
-        if tag_tok is not None:
-            scanned.append(("tag", tag_tok))
-        elif ellipsis_tok is not None:
-            scanned.append(("ellipsis", "..."))
-        elif punct_tok is not None:
-            scanned.append(("punct", punct_tok))
-        elif word_tok is not None:
-            scanned.append(("word", word_tok))
-
-    albert_ids: list[int] = [int(tok.cls_token_id)]
-    raw_tokens: list[str] = []
-    raw_stresses: list[int] = []
-    raw_wbs: list[int] = []
-    raw_albert_idx: list[int] = []
-
-    for idx, (kind, val) in enumerate(scanned):
-        if kind in ("punct", "ellipsis"):
-            sub_ids = tok.encode_piece(val)
-            start_sub = len(albert_ids)
-            albert_ids.extend(sub_ids)
-            raw_tokens.append(val)
-            raw_stresses.append(STRESS_NONE)
-            raw_wbs.append(WB_NONE)
-            raw_albert_idx.append(start_sub)
-        elif kind == "tag":
-            # Map casual tag semantically to a neutral punctuation/word cue in ALBERT
-            cue = "," if val in ("[short_pause]", "[pause]") else "!"
-            sub_ids = tok.encode_piece(cue)
-            start_sub = len(albert_ids)
-            albert_ids.extend(sub_ids)
-            raw_tokens.append(val)
-            raw_stresses.append(STRESS_NONE)
-            raw_wbs.append(WB_NONE)
-            raw_albert_idx.append(start_sub)
-        else:
-            if _is_letter_name_a(scanned, idx):
-                phones, stresses = ("eɪ",), (STRESS_PRIMARY,)
-            else:
-                phones, stresses = word_to_ipa_and_stress(val)
-            if not phones:
-                continue
-            sub_ids = tok.encode_piece(val)
-            start_sub = len(albert_ids)
-            albert_ids.extend(sub_ids)
-            n_sub = len(sub_ids)
-            n_ph = len(phones)
-            wbs = _word_boundary_seq(n_ph)
-            for p_i, (ph, st, wb) in enumerate(zip(phones, stresses, wbs)):
-                # Proportional subword-to-phoneme mapping (every syllable gets its exact subword)
-                sub_offset = min((p_i * n_sub) // max(n_ph, 1), n_sub - 1)
-                raw_tokens.append(ph)
-                raw_stresses.append(st)
-                raw_wbs.append(wb)
-                raw_albert_idx.append(start_sub + sub_offset)
-
-    sep_idx = len(albert_ids)
-    albert_ids.append(int(tok.sep_token_id))
-    albert_mask = [1] * len(albert_ids)
-
-    # Assemble final sequence with <bos>, optional <blank> interleaving, and <eos>
-    out_tokens: list[str] = [BOS_TOKEN]
-    out_stresses: list[int] = [STRESS_NONE]
-    out_wbs: list[int] = [WB_NONE]
-    out_aidx: list[int] = [0]  # [CLS]
-
-    if intersperse_blank:
-        out_tokens.append(BLANK_TOKEN)
-        out_stresses.append(STRESS_NONE)
-        out_wbs.append(WB_NONE)
-        out_aidx.append(raw_albert_idx[0] if raw_albert_idx else 0)
-
-    for tok_str, st, wb, aidx in zip(raw_tokens, raw_stresses, raw_wbs, raw_albert_idx):
-        out_tokens.append(tok_str)
-        out_stresses.append(st)
-        out_wbs.append(wb)
-        out_aidx.append(aidx)
-        if intersperse_blank:
-            out_tokens.append(BLANK_TOKEN)
-            out_stresses.append(STRESS_NONE)
-            out_wbs.append(WB_NONE)
-            out_aidx.append(aidx)
-
-    out_tokens.append(EOS_TOKEN)
-    out_stresses.append(STRESS_NONE)
-    out_wbs.append(WB_NONE)
-    out_aidx.append(sep_idx)
-
-    out_ids = [TOKEN_TO_ID_V2[t] for t in out_tokens]
-    return V2FrontendOutput(
-        normalized_text=processed,
-        phoneme_ids=out_ids,
-        stress_ids=out_stresses,
-        word_boundary_ids=out_wbs,
-        albert_input_ids=albert_ids,
-        albert_attention_mask=albert_mask,
-        ph_to_albert_idx=out_aidx,
-        tokens=out_tokens,
-    )

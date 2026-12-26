@@ -5,7 +5,7 @@ from runtime.text_norm.g2p import (
     BOS_ID,
     EOS_ID,
     ID_TO_TOKEN,
-    INDIAN_OVERRIDES,
+    PRONUNCIATION_LEXICON,
     PAD_ID,
     PHONEME_TOKENS,
     PUNCT_TOKENS,
@@ -19,7 +19,7 @@ from runtime.text_norm.g2p import (
     ids_to_tokens,
     text_to_ids,
     text_to_tokens,
-    verify_override_phonemes_subset,
+    verify_lexicon_phonemes_subset,
     word_to_ipa,
 )
 from runtime.text_norm.lexicon import (
@@ -46,7 +46,7 @@ __all__ = [
     "EOS_ID",
     "ID_TO_TOKEN",
     "INDIAN_NAMES_AND_PLACES",
-    "INDIAN_OVERRIDES",
+    "PRONUNCIATION_LEXICON",
     "InvalidTagError",
     "PAD_ID",
     "PHONEME_TOKENS",
@@ -68,6 +68,6 @@ __all__ = [
     "normalize",
     "text_to_ids",
     "text_to_tokens",
-    "verify_override_phonemes_subset",
+    "verify_lexicon_phonemes_subset",
     "word_to_ipa",
 ]

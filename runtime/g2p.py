@@ -1,15 +1,7 @@
-"""V3 Stress-Preserving G2P & Clean ALBERT word2ph Alignment (Leaves ``src/tts_v2/`` Untouched).
+"""Indian English grapheme-to-phoneme (G2P) frontend with heteronym disambiguation.
 
-Fixes the 3 audit defects discovered in V2's frontend while keeping ``src/tts_v2/`` frozen:
-  1. **P0-1 (ALBERT `'▁'` & em-dash `<unk>` alignment):** Strips leading bare SentencePiece
-     space tokens (`id=13` `'▁'`) on punctuation/tags (mapping `'—'` -> `','` for ALBERT so
-     it never emits `<unk>`), and maps word phonemes proportionally across *content* subwords
-     only (never pointing phonemes of `'▁'`-split words like ``Arre``/``Achha``/``Priya's``/
-     ``T`` onto bare `'▁'`).
-  2. **P1-1 (`Dr's` lookup):** Mirrors ``src/text_norm/g2p.py`` so direct `normalize=False`
-     calls on `"Dr's"` produce ``doctor's`` instead of CMUdict `"dr"` -> `"drives"`.
-  3. **P1-5 (Heuristic stress no-op):** Fixes light+heavy disyllables (`kapoor`, `achha`,
-     `arre`, `abey`) so primary stress lands on the final heavy vowel (`vowel_indices[-1]`).
+Provides lexical stress preservation, context-aware heteronym resolution,
+custom lexicon lookup, and SentencePiece subword-to-phoneme alignment.
 """
 
 from __future__ import annotations
@@ -18,7 +10,7 @@ import re
 from typing import Sequence
 
 from runtime.text_norm.g2p import (
-    INDIAN_OVERRIDES,
+    PRONUNCIATION_LEXICON,
     _CONTRACTIONS,
     _SCAN_RE,
     _append_possessive_s,
@@ -27,27 +19,27 @@ from runtime.text_norm.g2p import (
     fallback_word_to_ipa,
 )
 from runtime.text_norm.normalizer import normalize as normalize_text
-from runtime.g2p_v2 import (
-    BLANK_ID_V2,
+from runtime.phonemes import (
+    BLANK_ID,
     BLANK_TOKEN,
-    BOS_ID_V2,
+    BOS_ID,
     BOS_TOKEN,
-    EOS_ID_V2,
+    EOS_ID,
     EOS_TOKEN,
-    ID_TO_TOKEN_V2,
+    ID_TO_TOKEN,
     NUM_STRESS_LEVELS,
     NUM_WB_TYPES,
-    PAD_ID_V2,
+    PAD_ID,
     PAD_TOKEN,
-    SPACE_ID_V2,
+    SPACE_ID,
     SPACE_TOKEN,
     STRESS_NONE,
     STRESS_PRIMARY,
     STRESS_SECONDARY,
     STRESS_UNSTRESSED,
-    TOKEN_TO_ID_V2,
-    VOCAB_V2,
-    VOCAB_V2_SIZE,
+    TOKEN_TO_ID,
+    VOCAB,
+    VOCAB_SIZE,
     VOWEL_IPA,
     WB_END,
     WB_INTERIOR,
@@ -55,36 +47,35 @@ from runtime.g2p_v2 import (
     WB_SINGLE,
     WB_START,
     AlbertFastTokenizer,
-    AlbertTransformersTokenizer,
     FallbackHashTokenizer,
     SubwordTokenizer,
-    V2FrontendOutput,
+    FrontendInputs,
     _HEAVY_VOWELS,
     _arpabet_seq_to_ipa_and_stress,
     _word_boundary_seq,
 )
 
 __all__ = [
-    "BLANK_ID_V2",
+    "BLANK_ID",
     "BLANK_TOKEN",
-    "BOS_ID_V2",
+    "BOS_ID",
     "BOS_TOKEN",
-    "EOS_ID_V2",
+    "EOS_ID",
     "EOS_TOKEN",
-    "ID_TO_TOKEN_V2",
+    "ID_TO_TOKEN",
     "NUM_STRESS_LEVELS",
     "NUM_WB_TYPES",
-    "PAD_ID_V2",
+    "PAD_ID",
     "PAD_TOKEN",
-    "SPACE_ID_V2",
+    "SPACE_ID",
     "SPACE_TOKEN",
     "STRESS_NONE",
     "STRESS_PRIMARY",
     "STRESS_SECONDARY",
     "STRESS_UNSTRESSED",
-    "TOKEN_TO_ID_V2",
-    "VOCAB_V2",
-    "VOCAB_V2_SIZE",
+    "TOKEN_TO_ID",
+    "VOCAB",
+    "VOCAB_SIZE",
     "VOWEL_IPA",
     "WB_END",
     "WB_INTERIOR",
@@ -92,13 +83,12 @@ __all__ = [
     "WB_SINGLE",
     "WB_START",
     "AlbertFastTokenizer",
-    "AlbertTransformersTokenizer",
     "FallbackHashTokenizer",
     "SubwordTokenizer",
-    "V2FrontendOutput",
-    "resolve_context_pronunciation_v3",
-    "word_to_ipa_and_stress_v3",
-    "text_to_v3_inputs",
+    "FrontendInputs",
+    "resolve_heteronym",
+    "word_to_ipa_and_stress",
+    "encode_text",
 ]
 
 
@@ -119,7 +109,7 @@ _LIVE_VERB_PREV_FOR_ON: frozenset[str] = frozenset(
 )
 
 
-def resolve_context_pronunciation_v3(
+def resolve_heteronym(
     word: str,
     prev_word: str = "",
     next_word: str = "",
@@ -247,7 +237,7 @@ def resolve_context_pronunciation_v3(
     return None
 
 
-def _assign_heuristic_stress_v3(phones: Sequence[str]) -> tuple[int, ...]:
+def _assign_heuristic_stress(phones: Sequence[str]) -> tuple[int, ...]:
     """Assign primary/unstressed stress IDs to vowels lacking CMUdict stress."""
     vowel_indices = [idx for idx, ph in enumerate(phones) if ph in VOWEL_IPA]
     stress = [STRESS_NONE] * len(phones)
@@ -273,18 +263,18 @@ def _assign_heuristic_stress_v3(phones: Sequence[str]) -> tuple[int, ...]:
     return tuple(stress)
 
 
-def word_to_ipa_and_stress_v3(word: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
-    """Convert a single word into parallel ``(ipa_phones, stress_ids)`` with V3 fixes."""
+def word_to_ipa_and_stress(word: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
+    """Convert a single word into parallel ``(ipa_phones, stress_ids)`` with lexical stress."""
     key = word.lower().strip("'")
     if not key:
         return (), ()
 
-    if key in INDIAN_OVERRIDES:
-        ph = INDIAN_OVERRIDES[key]
-        return ph, _assign_heuristic_stress_v3(ph)
+    if key in PRONUNCIATION_LEXICON:
+        ph = PRONUNCIATION_LEXICON[key]
+        return ph, _assign_heuristic_stress(ph)
 
     if key == "dr's":
-        base_ph, base_st = word_to_ipa_and_stress_v3("doctor")
+        base_ph, base_st = word_to_ipa_and_stress("doctor")
         full_ph = _append_possessive_s(base_ph)
         extra = full_ph[len(base_ph) :]
         extra_st = tuple(STRESS_UNSTRESSED if p in VOWEL_IPA else STRESS_NONE for p in extra)
@@ -292,9 +282,9 @@ def word_to_ipa_and_stress_v3(word: str) -> tuple[tuple[str, ...], tuple[int, ..
 
     if key.endswith("'s") and len(key) > 2:
         stem = key[:-2]
-        if stem in INDIAN_OVERRIDES:
-            base_ph = INDIAN_OVERRIDES[stem]
-            base_st = _assign_heuristic_stress_v3(base_ph)
+        if stem in PRONUNCIATION_LEXICON:
+            base_ph = PRONUNCIATION_LEXICON[stem]
+            base_st = _assign_heuristic_stress(base_ph)
             full_ph = _append_possessive_s(base_ph)
             extra = full_ph[len(base_ph) :]
             extra_st = tuple(STRESS_UNSTRESSED if p in VOWEL_IPA else STRESS_NONE for p in extra)
@@ -306,11 +296,11 @@ def word_to_ipa_and_stress_v3(word: str) -> tuple[tuple[str, ...], tuple[int, ..
 
     if key in _CONTRACTIONS:
         ph = _CONTRACTIONS[key]
-        return ph, _assign_heuristic_stress_v3(ph)
+        return ph, _assign_heuristic_stress(ph)
 
     if key.endswith("'s") and len(key) > 2:
         stem = key[:-2]
-        stem_ph, stem_st = word_to_ipa_and_stress_v3(stem)
+        stem_ph, stem_st = word_to_ipa_and_stress(stem)
         if stem_ph:
             full_ph = _append_possessive_s(stem_ph)
             extra = full_ph[len(stem_ph) :]
@@ -319,9 +309,9 @@ def word_to_ipa_and_stress_v3(word: str) -> tuple[tuple[str, ...], tuple[int, ..
 
     if key.endswith("s") and len(key) > 3 and not key.endswith("ss"):
         stem = key[:-1]
-        if stem in INDIAN_OVERRIDES:
-            base_ph = INDIAN_OVERRIDES[stem]
-            base_st = _assign_heuristic_stress_v3(base_ph)
+        if stem in PRONUNCIATION_LEXICON:
+            base_ph = PRONUNCIATION_LEXICON[stem]
+            base_st = _assign_heuristic_stress(base_ph)
             full_ph = _append_possessive_s(base_ph)
             extra = full_ph[len(base_ph) :]
             extra_st = tuple(STRESS_UNSTRESSED if p in VOWEL_IPA else STRESS_NONE for p in extra)
@@ -334,28 +324,28 @@ def word_to_ipa_and_stress_v3(word: str) -> tuple[tuple[str, ...], tuple[int, ..
             return full_ph, base_st + extra_st
 
     ph = fallback_word_to_ipa(key)
-    return ph, _assign_heuristic_stress_v3(ph)
+    return ph, _assign_heuristic_stress(ph)
 
 
 def _detect_sp_space_id(tok: SubwordTokenizer) -> int | None:
     """Detect standalone SentencePiece `'▁'` prefix token ID (e.g. 13 in ALBERT-base-v2)."""
-    cached = getattr(tok, "_v3_sp_space_id_cached", False)
+    cached = getattr(tok, "_sp_space_id_cached", False)
     if cached:
-        return getattr(tok, "_v3_sp_space_id", None)
+        return getattr(tok, "_sp_space_id", None)
     c_ids = tok.encode_piece(",")
     p_ids = tok.encode_piece(".")
     sp_id: int | None = None
     if len(c_ids) >= 2 and len(p_ids) >= 2 and c_ids[0] == p_ids[0]:
         sp_id = int(c_ids[0])
     try:
-        setattr(tok, "_v3_sp_space_id", sp_id)
-        setattr(tok, "_v3_sp_space_id_cached", True)
+        setattr(tok, "_sp_space_id", sp_id)
+        setattr(tok, "_sp_space_id_cached", True)
     except Exception:
         pass
     return sp_id
 
 
-def text_to_v3_inputs(
+def encode_text(
     text: str,
     *,
     tokenizer: SubwordTokenizer | None = None,
@@ -363,8 +353,8 @@ def text_to_v3_inputs(
     strict_tags: bool = False,
     intersperse_blank: bool = False,
     strip_pause_tags: bool = False,
-) -> V2FrontendOutput:
-    """Convert raw Indian-English text into V3 stress-marked phonemes & clean ALBERT word2ph."""
+) -> FrontendInputs:
+    """Convert raw Indian-English text into stress-marked phoneme IDs and ALBERT subword alignment indices."""
     tok = tokenizer if tokenizer is not None else FallbackHashTokenizer()
     sp_space_id = _detect_sp_space_id(tok)
 
@@ -418,8 +408,7 @@ def text_to_v3_inputs(
         else:
             norm_word = val.lower().strip("'")
             if norm_word in ("bommy", "bommy's"):
-                # Split WB_START on /m/ + secondary stress on /i/ + "bah"/"me" ALBERT alignment
-                # keeps /m/ bilabial so Bommy never drifts toward "Bonni".
+                # Use word-initial bilabial onset and secondary stress for consistent pronunciation.
                 is_poss = norm_word.endswith("'s")
                 syllables: tuple[tuple[str, tuple[str, ...], tuple[int, ...], tuple[int, ...]], ...] = (
                     ("bah", ("b", "ɑ"), (STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_END)),
@@ -466,11 +455,11 @@ def text_to_v3_inputs(
                     if scanned[j][0] == "word":
                         next_word = scanned[j][1]
                         break
-                ctx = resolve_context_pronunciation_v3(val, prev_word=prev_word, next_word=next_word)
+                ctx = resolve_heteronym(val, prev_word=prev_word, next_word=next_word)
                 if ctx is not None:
                     phones, stresses = ctx
                 else:
-                    phones, stresses = word_to_ipa_and_stress_v3(val)
+                    phones, stresses = word_to_ipa_and_stress(val)
             if not phones:
                 continue
             sub_ids = list(tok.encode_piece(val))
@@ -521,8 +510,8 @@ def text_to_v3_inputs(
     out_wbs.append(WB_NONE)
     out_aidx.append(sep_idx)
 
-    out_ids = [TOKEN_TO_ID_V2[t] for t in out_tokens]
-    return V2FrontendOutput(
+    out_ids = [TOKEN_TO_ID[t] for t in out_tokens]
+    return FrontendInputs(
         normalized_text=processed,
         phoneme_ids=out_ids,
         stress_ids=out_stresses,

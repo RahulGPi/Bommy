@@ -1,10 +1,10 @@
-"""Zero-PyTorch, Zero-Transformers Offline CPU ONNX Engine for Matcha-ALBERT-Vocos V3.
+"""Offline CPU ONNX Runtime inference engine for Bommy (no PyTorch or Transformers).
 
-Pipeline (pure ``onnxruntime + numpy + scipy + tokenizers``):
-  text -> g2p_v2(intersperse_blank=False) -> v3_albert(_int8).onnx
-  -> v3_encoder_prosody.onnx -> np.repeat -> v3_f0_energy.onnx
-  -> Euler CFG ODE over v3_flow_unet.onnx (NFE=16, cfg=1.7, T=0.80, pad T%4==0)
-  -> [optional] v3_vocos_head.onnx -> runtime.istft_np.istft_numpy (24 kHz WAV)
+Pipeline (``onnxruntime + numpy + scipy + tokenizers``):
+  text -> G2P frontend -> albert_encoder.onnx -> acoustic_encoder.onnx
+  -> length regulation -> prosody_predictor.onnx
+  -> Euler ODE with Classifier-Free Guidance over flow_decoder.onnx
+  -> vocos_vocoder.onnx -> NumPy iSTFT (24 kHz mono PCM16)
 """
 
 from __future__ import annotations
@@ -21,27 +21,27 @@ import numpy as np
 import onnxruntime as ort
 from scipy.io import wavfile
 
-from runtime.text_norm.g2p import INDIAN_OVERRIDES, PUNCT_TOKENS_TUPLE, reload_indian_overrides
+from runtime.text_norm.g2p import PRONUNCIATION_LEXICON, PUNCT_TOKENS_TUPLE, load_lexicon
 from runtime.istft_np import istft_numpy
-from runtime.g2p_v3 import (
-    BOS_ID_V2,
-    EOS_ID_V2,
-    SPACE_ID_V2,
-    TOKEN_TO_ID_V2,
+from runtime.g2p import (
+    BOS_ID,
+    EOS_ID,
+    SPACE_ID,
+    TOKEN_TO_ID,
     VOWEL_IPA,
     AlbertFastTokenizer,
     FallbackHashTokenizer,
     SubwordTokenizer,
-    V2FrontendOutput,
-    text_to_v3_inputs,
+    FrontendInputs,
+    encode_text,
 )
 
-PAUSE_TOKEN_IDS_V2: frozenset[int] = frozenset(
-    {SPACE_ID_V2, BOS_ID_V2, EOS_ID_V2}
-    | {TOKEN_TO_ID_V2[p] for p in PUNCT_TOKENS_TUPLE if p in TOKEN_TO_ID_V2}
+PAUSE_TOKEN_IDS: frozenset[int] = frozenset(
+    {SPACE_ID, BOS_ID, EOS_ID}
+    | {TOKEN_TO_ID[p] for p in PUNCT_TOKENS_TUPLE if p in TOKEN_TO_ID}
 )
-VOWEL_TOKEN_IDS_V2: frozenset[int] = frozenset(
-    TOKEN_TO_ID_V2[v] for v in VOWEL_IPA if v in TOKEN_TO_ID_V2
+VOWEL_TOKEN_IDS: frozenset[int] = frozenset(
+    TOKEN_TO_ID[v] for v in VOWEL_IPA if v in TOKEN_TO_ID
 )
 _EXPRESSIVE_TAG_RE = re.compile(r"\s*\[(?:laugh|chuckle|sigh|short_pause|pause)\]\s*", re.IGNORECASE)
 
@@ -64,8 +64,8 @@ def save_wav_24k_pcm16(path: Path, wav: np.ndarray, sample_rate: int = 24000) ->
     wavfile.write(str(path), sample_rate, wav_to_pcm16_array(wav))
 
 
-class OnnxMatchaV3Engine:
-    """Offline CPU ONNX runtime for Matcha-ALBERT-Vocos V3 (zero PyTorch / transformers)."""
+class OnnxTTSEngine:
+    """Offline CPU ONNX Runtime engine for Bommy text-to-speech synthesis."""
 
     def __init__(
         self,
@@ -75,9 +75,9 @@ class OnnxMatchaV3Engine:
         allow_fallback_tokenizer: bool = False,
     ) -> None:
         self.bundle_dir = Path(bundle_dir)
-        meta_path = self.bundle_dir / "bundle_meta_v3.json"
+        meta_path = self.bundle_dir / "config.json"
         if not meta_path.exists():
-            raise FileNotFoundError(f"Missing bundle_meta_v3.json in {self.bundle_dir}")
+            raise FileNotFoundError(f"Missing config.json in {self.bundle_dir}")
         self.meta: dict[str, Any] = json.loads(meta_path.read_text(encoding="utf-8"))
         self.model_cfg = self.meta["model_config"]
         self.audio_cfg = self.meta["audio_config"]
@@ -89,11 +89,11 @@ class OnnxMatchaV3Engine:
         self.mel_mean = float(self.model_cfg.get("mel_mean", -4.5))
         self.mel_std = float(self.model_cfg.get("mel_std", 2.5))
 
-        overrides_path = self.bundle_dir / "indian_overrides.json"
-        if overrides_path.exists():
-            self.num_indian_overrides = reload_indian_overrides(overrides_path)
+        lexicon_path = self.bundle_dir / self.meta.get("lexicon_json", "lexicon_en_in.json")
+        if lexicon_path.exists():
+            self.num_lexicon_entries = load_lexicon(lexicon_path)
         else:
-            self.num_indian_overrides = len(INDIAN_OVERRIDES)
+            self.num_lexicon_entries = len(PRONUNCIATION_LEXICON)
 
         self.speaker_table = np.load(str(self.bundle_dir / self.meta["speaker_embeddings_npy"])).astype(np.float32)
 
@@ -103,7 +103,7 @@ class OnnxMatchaV3Engine:
             self.tokenizer = AlbertFastTokenizer(self.bundle_dir / self.meta["tokenizer_json"])
         elif allow_fallback_tokenizer:
             warnings.warn(
-                "Missing albert_tokenizer.json in ONNX bundle; using FallbackHashTokenizer (synthetic/test only).",
+                "Missing tokenizer.json in ONNX bundle; using FallbackHashTokenizer (synthetic/test only).",
                 UserWarning,
                 stacklevel=2,
             )
@@ -112,7 +112,7 @@ class OnnxMatchaV3Engine:
             )
         else:
             raise FileNotFoundError(
-                f"Missing albert_tokenizer.json in ONNX bundle ({self.bundle_dir}); "
+                f"Missing tokenizer.json in ONNX bundle ({self.bundle_dir}); "
                 "pass tokenizer=... or allow_fallback_tokenizer=True explicitly."
             )
 
@@ -139,7 +139,7 @@ class OnnxMatchaV3Engine:
             vocos_p = self.bundle_dir / vocos_fn
             if not vocos_p.exists():
                 raise FileNotFoundError(
-                    f"bundle_meta_v3.json declares vocos_head_onnx={vocos_fn!r}, but file is missing: {vocos_p}"
+                    f"config.json declares vocos_head_onnx={vocos_fn!r}, but file is missing: {vocos_p}"
                 )
             self.vocos_sess = ort.InferenceSession(str(vocos_p), sess_options=sess_opts, providers=providers)
         else:
@@ -157,7 +157,7 @@ class OnnxMatchaV3Engine:
 
     def synthesize_frontend(
         self,
-        fe: V2FrontendOutput,
+        fe: FrontendInputs,
         *,
         speaker_id: int = 0,
         speaker_blend: float = 0.0,
@@ -175,7 +175,7 @@ class OnnxMatchaV3Engine:
         temperature: float = 0.80,
         seed: int | None = None,
     ) -> dict[str, Any]:
-        """Run full ONNX V3 synthesis pipeline and return waveform/mel + CPU RTF metrics."""
+        """Synthesize speech from prepared frontend inputs and return waveform/mel + RTF metrics."""
         if len(fe.albert_input_ids) > 512:
             raise ValueError(
                 f"ALBERT input length {len(fe.albert_input_ids)} exceeds max_position_embeddings=512; "
@@ -210,8 +210,8 @@ class OnnxMatchaV3Engine:
 
         log_dur_safe = np.clip(np.nan_to_num(log_dur[0], nan=0.0, posinf=4.1, neginf=-4.0), -4.0, 4.1)
         raw_durs = np.exp(log_dur_safe) * float(length_scale)
-        p_mask = np.asarray([pid in PAUSE_TOKEN_IDS_V2 for pid in fe.phoneme_ids], dtype=bool)
-        v_mask = np.asarray([pid in VOWEL_TOKEN_IDS_V2 for pid in fe.phoneme_ids], dtype=bool)
+        p_mask = np.asarray([pid in PAUSE_TOKEN_IDS for pid in fe.phoneme_ids], dtype=bool)
+        v_mask = np.asarray([pid in VOWEL_TOKEN_IDS for pid in fe.phoneme_ids], dtype=bool)
         c_mask = (~p_mask) & (~v_mask)
         if abs(float(pause_scale) - 1.0) > 1e-4:
             raw_durs = raw_durs.copy()
@@ -223,7 +223,7 @@ class OnnxMatchaV3Engine:
             durs[v_mask] = np.minimum(durs[v_mask], int(max_vowel_frames))
         if int(max_consonant_frames) > 0:
             durs[c_mask] = np.minimum(durs[c_mask], int(max_consonant_frames))
-        if int(min_bos_frames) > 1 and durs.size > 0 and fe.phoneme_ids[0] == BOS_ID_V2:
+        if int(min_bos_frames) > 1 and durs.size > 0 and fe.phoneme_ids[0] == BOS_ID:
             durs[0] = max(durs[0], int(min_bos_frames))
         if durs.size > 1 and c_mask[1]:
             durs[1] = max(durs[1], 3)
@@ -335,7 +335,7 @@ class OnnxMatchaV3Engine:
     ) -> list[str]:
         def _subword_len(s: str) -> int:
             return len(
-                text_to_v3_inputs(
+                encode_text(
                     s,
                     tokenizer=self.tokenizer,
                     normalize=True,
@@ -424,7 +424,7 @@ class OnnxMatchaV3Engine:
         if strip_expressive_tags and not strict_tags:
             text_in = re.sub(r"\s+", " ", _EXPRESSIVE_TAG_RE.sub(" ", text)).strip()
             text_in = re.sub(r"\s+([,.;:!?])", r"\1", text_in)
-        fe = text_to_v3_inputs(
+        fe = encode_text(
             text_in,
             tokenizer=self.tokenizer,
             normalize=True,
@@ -471,7 +471,7 @@ class OnnxMatchaV3Engine:
         total_elapsed = 0.0
         has_wav = True
         for idx, ch in enumerate(chunks):
-            ch_fe = text_to_v3_inputs(
+            ch_fe = encode_text(
                 ch,
                 tokenizer=self.tokenizer,
                 normalize=True,

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Standalone zero-PyTorch Rich TUI & CLI for Bommy (en-IN).
+"""Standalone live-playback Rich TUI & CLI for Bommy (en-IN).
 
-Loads the final ONNX bundle directly from Hugging Face (private repo supported)
-or a local directory, plays 24 kHz audio immediately on the spot without cluttering
-disk, and lets you save clips on demand (/save) or automatically (/autosave).
+Loads the FP32 ONNX model bundle directly from Hugging Face or a local directory,
+streams 24 kHz audio immediately to speakers without cluttering disk, and lets you
+save clips on demand (/save) or automatically (/autosave).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from rich.table import Table
 from rich.text import Text
 
 from audio_player import LiveAudioPlayer
-from runtime import OnnxMatchaV3Engine, save_wav_24k_pcm16
+from runtime import OnnxTTSEngine, save_wav_24k_pcm16
 
 DEFAULT_REPO_ID = "RahulPi/Bommy"
 APP_DIR = Path(__file__).resolve().parent
@@ -138,10 +138,10 @@ def _resolve_save_path(save_dir: Path, raw_name: str, last_text: str) -> Path:
 def _resolve_model_dir(args: argparse.Namespace, console: Console) -> tuple[Path, str]:
     if args.model_dir:
         p = Path(args.model_dir).expanduser().resolve()
-        if not (p / "bundle_meta_v3.json").exists():
-            raise FileNotFoundError(f"Missing bundle_meta_v3.json in --model-dir: {p}")
+        if not (p / "config.json").exists():
+            raise FileNotFoundError(f"Missing config.json in --model-dir: {p}")
         return p, f"local ({p})"
-    if (LOCAL_MODEL_DIR / "bundle_meta_v3.json").exists():
+    if (LOCAL_MODEL_DIR / "config.json").exists():
         return LOCAL_MODEL_DIR, f"local ({LOCAL_MODEL_DIR})"
     with console.status(f"[bold cyan]Fetching model from Hugging Face ({args.repo_id})..."):
         dl = Path(snapshot_download(repo_id=args.repo_id, repo_type="model"))
@@ -151,7 +151,7 @@ def _resolve_model_dir(args: argparse.Namespace, console: Console) -> tuple[Path
 def _build_dashboard(
     *,
     source_label: str,
-    engine: OnnxMatchaV3Engine,
+    engine: OnnxTTSEngine,
     player: LiveAudioPlayer,
     state: RuntimeState,
     history: deque[HistoryItem],
@@ -169,7 +169,7 @@ def _build_dashboard(
     top.add_row(
         f"[bold]Model:[/] Bommy (en-IN)",
         f"[bold]Source:[/] {source_label}",
-        f"[bold]Overrides:[/] [cyan]{engine.num_indian_overrides:,}[/]",
+        f"[bold]Lexicon:[/] [cyan]{engine.num_lexicon_entries:,}[/]",
     )
     top.add_row(
         f"[bold]Audio Backend:[/] {backend}",
@@ -238,7 +238,7 @@ def _help_text() -> str:
 
 
 def _synthesize_one(
-    engine: OnnxMatchaV3Engine,
+    engine: OnnxTTSEngine,
     text: str,
     state: RuntimeState,
 ) -> dict[str, Any]:
@@ -259,7 +259,7 @@ def _synthesize_one(
 
 
 def _run_tui(
-    engine: OnnxMatchaV3Engine,
+    engine: OnnxTTSEngine,
     player: LiveAudioPlayer,
     source_label: str,
     state: RuntimeState,
@@ -487,7 +487,7 @@ def main() -> int:
 
     model_dir, source_label = _resolve_model_dir(args, console)
     with console.status("[bold cyan]Loading ONNX graphs into memory..."):
-        engine = OnnxMatchaV3Engine(model_dir, intra_op_threads=state.threads)
+        engine = OnnxTTSEngine(model_dir, intra_op_threads=state.threads)
     player = LiveAudioPlayer()
 
     if args.text is not None:
@@ -509,7 +509,7 @@ def main() -> int:
         save_note = f" | saved={saved_path}" if saved_path else ""
         console.print(
             f"[green]OK[/] | audio={res['audio_sec']:.2f}s | synth={res['elapsed_sec']:.2f}s "
-            f"| rtf={res['rtf']:.4f} | overrides={engine.num_indian_overrides}{save_note}"
+            f"| rtf={res['rtf']:.4f} | lexicon={engine.num_lexicon_entries}{save_note}"
         )
         return 0
 

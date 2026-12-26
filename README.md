@@ -2,7 +2,7 @@
 
 ## Introduction
 
-**Bommy** is a standalone, zero-PyTorch live-playback terminal UI (TUI) and CLI for Indian English (`en-IN`) text-to-speech. It automatically fetches the final FP32 ONNX bundle from Hugging Face (`RahulPi/Bommy`) or loads a local directory, synthesizes 24 kHz speech offline on CPU, and streams PCM16 audio straight to your speakers without cluttering disk — saving clips only when you ask (`/save` or `/autosave`).
+**Bommy** is a standalone, live-playback terminal UI (TUI) and CLI for Indian English (`en-IN`) text-to-speech. It automatically fetches the FP32 ONNX model bundle from Hugging Face (`RahulPi/Bommy`) or loads a local directory, synthesizes 24 kHz speech offline on CPU using ONNX Runtime (no PyTorch required), and streams PCM16 audio straight to your speakers — saving WAV files only when you ask (`/save` or `/autosave`).
 
 ## TUI & Model Overview
 
@@ -21,12 +21,12 @@ The TUI and model summary information and architecture diagram are as follows:
     <tr><td>Live Playback</td><td>In-memory raw PCM16 stdin pipe (<code>pw-play</code> → <code>paplay</code> → <code>aplay</code> → <code>ffplay</code> → <code>afplay</code>)</td></tr>
     <tr><td>Disk Saving</td><td>Optional (OFF by default); <code>/save [name]</code> or <code>/autosave</code></td></tr>
     <tr><td>Presets</td><td><code>brisk</code> (default), <code>natural</code>, <code>calm</code> + live tuning (<code>/speed</code>, <code>/f0</code>, <code>/cfg</code>, <code>/nfe</code>)</td></tr>
-    <tr><td>Runtime Stack</td><td>Zero PyTorch / transformers (<code>onnxruntime</code>, <code>numpy</code>, <code>scipy</code>, <code>tokenizers</code>, <code>cmudict</code>)</td></tr>
-    <tr><td>Model Source</td><td>Private HF repo <code>RahulPi/Bommy</code> (auto-cached) or local <code>--model-dir</code> / <code>./model</code></td></tr>
-    <tr><td>Architecture</td><td>Matcha-ALBERT-Vocos V3 — 38.11M ONNX params (24.58M acoustic + 13.53M frozen Vocos)</td></tr>
-    <tr><td>Audio Format</td><td>24 kHz mono PCM16, 100-bin mel, <code>n_fft=1024</code>, <code>hop=256</code></td></tr>
-    <tr><td>ONNX Bundle Size</td><td>148.07 MB (FP32, opset 17)</td></tr>
-    <tr><td>Frontend &amp; Guards</td><td>1,747 Indian English IPA overrides, context heteronyms (e.g. <code>live</code>), syllable-split <code>Bommy</code>, onset/duration/F0 clamps</td></tr>
+    <tr><td>Runtime Stack</td><td>ONNX Runtime, NumPy, SciPy, tokenizers, cmudict (no PyTorch or Transformers)</td></tr>
+    <tr><td>Model Source</td><td>Hugging Face repo <code>RahulPi/Bommy</code> (auto-cached) or local <code>--model-dir</code> / <code>./model</code></td></tr>
+    <tr><td>Architecture</td><td>Conditional Flow-Matching TTS (Matcha-TTS / OT-CFM) + ALBERT-base-v2 + Vocos-24kHz — 38.11M ONNX params (24.58M acoustic + 13.53M pretrained Vocos-24kHz)</td></tr>
+    <tr><td>Audio Format</td><td>24 kHz mono PCM16, 100-bin log-mel spectrogram, <code>n_fft=1024</code>, <code>hop=256</code></td></tr>
+    <tr><td>Model Size</td><td>148.07 MB (FP32 ONNX, opset 17)</td></tr>
+    <tr><td>Text Frontend</td><td>1,747-entry Indian English IPA lexicon, context-aware heteronym disambiguation (e.g. <code>live</code>), duration &amp; F₀ range clamping</td></tr>
     <tr><td>CPU Benchmark</td><td>Mean RTF <code>0.1587</code> (<code>p95 0.1750</code> / <code>max 0.1874</code> — <code>6.3×</code> real-time), load <code>0.425 s</code>, peak RSS <code>424.2 MB</code></td></tr>
   </tbody>
 </table>

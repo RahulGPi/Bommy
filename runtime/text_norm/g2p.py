@@ -1,18 +1,17 @@
-"""Closed 54-token shared IPA G2P & tokenizer for Matcha-TTS-small + Vocos-small.
+"""Closed 54-token IPA grapheme-to-phoneme (G2P) converter and lexicon utilities.
 
-Implements the exact tokenization contract in ``docs/DESIGN_PROPOSAL.md`` Section 5:
+Inventory:
 - 4 special tokens: ``<pad>``, ``<bos>``, ``<eos>``, ``<sp>``
-- 39 stress-stripped canonical CMUdict-to-IPA phonemes (zero untrained custom symbols)
-- 6 tone-carrying punctuation tokens: ``?``, ``!``, ``...``, ``,``, ``—``, ``.``
-- 5 atomic casual tag tokens: ``[short_pause]``, ``[pause]``, ``[laugh]``, ``[chuckle]``, ``[sigh]``
+- 39 stress-stripped canonical CMUdict-to-IPA phonemes
+- 6 prosody-carrying punctuation tokens: ``?``, ``!``, ``...``, ``,``, ``—``, ``.``
+- 5 atomic paralinguistic/pause tokens: ``[short_pause]``, ``[pause]``, ``[laugh]``, ``[chuckle]``, ``[sigh]``
 - Total ``VOCAB_SIZE = 54``
 
 Lookup order per word:
-1. Closed-inventory Indian-English override lexicon (``indian_overrides.json``)
+1. Custom Indian English pronunciation lexicon (``lexicon_en_in.json``)
 2. Canonical CMUdict (stress-stripped ARPAbet -> 39 IPA phonemes)
 3. Possessive ``'s`` / contraction stem lookup
-4. Deterministic Indic-Romanized / English rule-based G2P fallback emitting
-   strictly from ``PHONEME_TOKENS`` (never crashes, never emits OOV tokens).
+4. Deterministic rule-based G2P fallback emitting strictly from ``PHONEME_TOKENS``.
 """
 
 from __future__ import annotations
@@ -115,13 +114,13 @@ assert VOCAB_SIZE == 54, f"Expected closed VOCAB_SIZE=54, got {VOCAB_SIZE}"
 assert len(PHONEME_TOKENS) == 39
 
 # ---------------------------------------------------------------------------
-# Indian-English override lexicon & CMUdict loading
+# Indian English pronunciation lexicon & CMUdict loading
 # ---------------------------------------------------------------------------
 
-OVERRIDES_PATH: Path = Path(__file__).resolve().parent / "indian_overrides.json"
+LEXICON_PATH: Path = Path(__file__).resolve().parent / "lexicon_en_in.json"
 
 
-def _load_indian_overrides(path: Path = OVERRIDES_PATH) -> dict[str, tuple[str, ...]]:
+def _load_lexicon(path: Path = LEXICON_PATH) -> dict[str, tuple[str, ...]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Expected JSON object in {path}")
@@ -138,16 +137,16 @@ def _load_indian_overrides(path: Path = OVERRIDES_PATH) -> dict[str, tuple[str, 
     return overrides
 
 
-def reload_indian_overrides(path: str | Path) -> int:
-    """Load and apply an indian_overrides.json lexicon in-place."""
-    loaded = _load_indian_overrides(Path(path))
-    INDIAN_OVERRIDES.clear()
-    INDIAN_OVERRIDES.update(loaded)
-    return len(INDIAN_OVERRIDES)
+def load_lexicon(path: str | Path) -> int:
+    """Load and apply a pronunciation lexicon JSON file in-place."""
+    loaded = _load_lexicon(Path(path))
+    PRONUNCIATION_LEXICON.clear()
+    PRONUNCIATION_LEXICON.update(loaded)
+    return len(PRONUNCIATION_LEXICON)
 
 
-INDIAN_OVERRIDES: dict[str, tuple[str, ...]] = (
-    _load_indian_overrides() if OVERRIDES_PATH.exists() else {}
+PRONUNCIATION_LEXICON: dict[str, tuple[str, ...]] = (
+    _load_lexicon() if LEXICON_PATH.exists() else {}
 )
 
 
@@ -356,16 +355,16 @@ def word_to_ipa(word: str) -> tuple[str, ...]:
         return ()
 
     # 1. Explicit Indian-English override lexicon
-    if key in INDIAN_OVERRIDES:
-        return INDIAN_OVERRIDES[key]
+    if key in PRONUNCIATION_LEXICON:
+        return PRONUNCIATION_LEXICON[key]
     if key == "dr's":
         return _append_possessive_s(word_to_ipa("doctor"))
 
-    # 2. Possessive 's check against override lexicon first (e.g. Priya's, Sharma's)
+    # 2. Possessive 's check against pronunciation lexicon first
     if key.endswith("'s") and len(key) > 2:
         stem = key[:-2]
-        if stem in INDIAN_OVERRIDES:
-            return _append_possessive_s(INDIAN_OVERRIDES[stem])
+        if stem in PRONUNCIATION_LEXICON:
+            return _append_possessive_s(PRONUNCIATION_LEXICON[stem])
 
     # 3. Canonical CMUdict lookup
     cmu = _get_cmudict()
@@ -386,8 +385,8 @@ def word_to_ipa(word: str) -> tuple[str, ...]:
     # 6. Plural/3rd-person -s or past -ed stem fallback before raw rule G2P
     if key.endswith("s") and len(key) > 3 and not key.endswith("ss"):
         stem = key[:-1]
-        if stem in INDIAN_OVERRIDES:
-            return _append_possessive_s(INDIAN_OVERRIDES[stem])
+        if stem in PRONUNCIATION_LEXICON:
+            return _append_possessive_s(PRONUNCIATION_LEXICON[stem])
         if stem in cmu and cmu[stem]:
             return _append_possessive_s(_arpabet_seq_to_ipa(cmu[stem][0]))
 
@@ -515,20 +514,20 @@ def ids_to_tokens(ids: Sequence[int]) -> list[str]:
     return [ID_TO_TOKEN[int(i)] for i in ids]
 
 
-def verify_override_phonemes_subset(
+def verify_lexicon_phonemes_subset(
     observed_phonemes: set[str],
 ) -> tuple[bool, set[str]]:
-    """Verify every phoneme used by ``indian_overrides.json`` appears in *observed_phonemes*.
+    """Verify every phoneme used by ``lexicon_en_in.json`` appears in *observed_phonemes*.
 
     Returns
     -------
     tuple[bool, set[str]]
         ``(is_subset, missing_phonemes)``
     """
-    override_phonemes = {
-        ph for phones in INDIAN_OVERRIDES.values() for ph in phones
+    lexicon_phonemes = {
+        ph for phones in PRONUNCIATION_LEXICON.values() for ph in phones
     }
-    missing = override_phonemes - set(observed_phonemes)
+    missing = lexicon_phonemes - set(observed_phonemes)
     return (len(missing) == 0, missing)
 
 
@@ -545,5 +544,5 @@ def get_vocab_info() -> dict[str, Any]:
         "punct_tokens": list(PUNCT_TOKENS_TUPLE),
         "tag_tokens": list(TAG_TOKENS_TUPLE),
         "vocab": list(VOCAB),
-        "override_count": len(INDIAN_OVERRIDES),
+        "lexicon_count": len(PRONUNCIATION_LEXICON),
     }
