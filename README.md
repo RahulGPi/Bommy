@@ -41,8 +41,6 @@ git clone https://github.com/RahulGPi/Bommy.git
 cd Bommy
 pip install -r requirements.txt
 ```
-
-- **Private HF repo auth:** Run `huggingface-cli login` once (or pass `--model-dir /path/to/bundle`, or place the bundle files directly inside `./model/`).
 - **System audio player:** Linux needs one of `pw-play` (PipeWire), `paplay` (PulseAudio), `aplay` (ALSA), or `ffplay` (FFmpeg); macOS falls back to `afplay`.
 
 ## Usage
