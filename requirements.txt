@@ -1,0 +1,7 @@
+onnxruntime
+numpy
+scipy
+tokenizers
+cmudict
+huggingface_hub
+rich
