@@ -1,7 +1,7 @@
 onnxruntime
 numpy
 scipy
-tokenizers
+tokenizers>=0.20.0
 cmudict
 huggingface_hub
 rich

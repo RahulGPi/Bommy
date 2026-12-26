@@ -269,12 +269,29 @@ class AlbertFastTokenizer:
     """Thin zero-PyTorch wrapper over Hugging Face ``tokenizers.Tokenizer`` JSON or SPM."""
 
     def __init__(self, tokenizer_path: str | Path) -> None:
+        import json
         from tokenizers import Tokenizer
 
-        self._tok = Tokenizer.from_file(str(tokenizer_path))
-        self.pad_token_id = self._tok.token_to_id("<pad>") or 0
-        self.cls_token_id = self._tok.token_to_id("[CLS]") or 2
-        self.sep_token_id = self._tok.token_to_id("[SEP]") or 3
+        path = Path(tokenizer_path)
+        self._tok = Tokenizer.from_file(str(path))
+
+        # Support tokenizers versions with/without Tokenizer.token_to_id()
+        vocab: dict[str, int] = {}
+        if not hasattr(self._tok, "token_to_id"):
+            if hasattr(self._tok, "get_vocab"):
+                vocab = self._tok.get_vocab(with_added_tokens=True)
+            else:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                for item in raw.get("added_tokens", []):
+                    vocab[str(item["content"])] = int(item["id"])
+
+        def _tid(token: str, default: int) -> int:
+            val = self._tok.token_to_id(token) if hasattr(self._tok, "token_to_id") else vocab.get(token)
+            return default if val is None else int(val)
+
+        self.pad_token_id = _tid("<pad>", 0)
+        self.cls_token_id = _tid("[CLS]", 2)
+        self.sep_token_id = _tid("[SEP]", 3)
 
     def encode_piece(self, piece: str) -> list[int]:
         enc = self._tok.encode(piece, add_special_tokens=False)
