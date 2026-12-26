@@ -106,3 +106,7 @@ Pressing `Ctrl+C` stops active playback if audio is playing; pressing it again e
 | `--threads` | `4` | ONNX Runtime CPU `intra_op` thread count |
 | `--speaker-id` | `0` | Speaker embedding index |
 | `--seed` | `None` | Optional deterministic RNG seed |
+
+## License
+
+Released under the **MIT Non-Commercial License (MIT-NC)** — non-commercial use only. See [LICENSE](LICENSE) for details.
