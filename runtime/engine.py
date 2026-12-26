@@ -44,6 +44,41 @@ VOWEL_TOKEN_IDS: frozenset[int] = frozenset(
     TOKEN_TO_ID[v] for v in VOWEL_IPA if v in TOKEN_TO_ID
 )
 _EXPRESSIVE_TAG_RE = re.compile(r"\s*\[(?:laugh|chuckle|sigh|short_pause|pause)\]\s*", re.IGNORECASE)
+_LEADING_GREETING_RE = re.compile(
+    r"(^|[.!?]\s+)"
+    r"((?:good\s+(?:morning|afternoon|evening)|"
+    r"theek\s+hai|"
+    r"arre\s+yaar|"
+    r"hi\s+there|hey\s+there|hello\s+there|"
+    r"hi|hey|hello|heya|yo|hola|namaste|bye|goodbye|"
+    r"ok|okay|alright|arre|achha|haan|abey|hmm|wow|oops))"
+    r"(?=\s+[A-Za-z0-9'])",
+    re.IGNORECASE,
+)
+_TRAILING_PUNCT_RE = re.compile(r"(?:[.!?—]|\.{3})[\"'”’\)\]]*$")
+_QUESTION_START_RE = re.compile(
+    r"^(?:who|what|when|where|why|how|which|whose|whom|"
+    r"is|are|am|was|were|did|does|can|could|will|would|shall|should|may|might|"
+    r"do\s+(?:you|we|they|i|he|she|it)\b|"
+    r"have\s+(?:you|we|they|i)\b|"
+    r"has\s+(?:he|she|it|anyone|everyone|someone)\b)\b",
+    re.IGNORECASE,
+)
+
+
+def _ensure_natural_punctuation(text: str) -> str:
+    """Add light clause/end punctuation to unpunctuated text so word boundaries stay crisp."""
+    out = re.sub(r"\s+", " ", text).strip()
+    if not out:
+        return out
+    out = _LEADING_GREETING_RE.sub(r"\1\2,", out)
+    if not _TRAILING_PUNCT_RE.search(out) and re.search(r"[A-Za-z0-9]", out[-1]):
+        if out.endswith((",", ";", ":")):
+            return out
+        # Inspect the final clause (after the last sentence/comma break) for question form
+        tail = re.split(r"[.!?,;—]\s*", out)[-1].strip()
+        out += "?" if _QUESTION_START_RE.match(tail) else "."
+    return out
 
 
 def wav_to_pcm16_array(wav: np.ndarray) -> np.ndarray:
@@ -424,6 +459,7 @@ class OnnxTTSEngine:
         if strip_expressive_tags and not strict_tags:
             text_in = re.sub(r"\s+", " ", _EXPRESSIVE_TAG_RE.sub(" ", text)).strip()
             text_in = re.sub(r"\s+([,.;:!?])", r"\1", text_in)
+        text_in = _ensure_natural_punctuation(text_in)
         fe = encode_text(
             text_in,
             tokenizer=self.tokenizer,
