@@ -273,6 +273,10 @@ def _run_tui(
     is_tty = sys.stdin.isatty()
 
     while True:
+        if player.last_error and status_style != "red":
+            status_msg = f"Audio playback error: {player.last_error}"
+            status_style = "red"
+            player.last_error = ""
         if is_tty:
             console.clear()
         console.print(

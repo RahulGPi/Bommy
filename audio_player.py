@@ -1,34 +1,44 @@
-"""Zero-dependency live PCM audio playback via system audio pipes."""
+"""Zero-dependency live audio playback via system audio pipes with automatic fallback."""
 
 from __future__ import annotations
 
+import io
+import os
 import shutil
 import subprocess
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+from scipy.io import wavfile
 
-from runtime import save_wav_24k_pcm16, wav_to_pcm16_bytes
+from runtime import save_wav_24k_pcm16, wav_to_pcm16_array
+
+
+def _wav_bytes(wav: np.ndarray, sample_rate: int) -> bytes:
+    buf = io.BytesIO()
+    wavfile.write(buf, sample_rate, wav_to_pcm16_array(wav))
+    return buf.getvalue()
 
 
 class LiveAudioPlayer:
-    """Streams synthesized 24 kHz mono PCM16 directly to speakers without saving to disk."""
+    """Streams synthesized 24 kHz mono WAV directly to speakers without saving to disk."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._thread: threading.Thread | None = None
         self._temp_file: Path | None = None
-        self._backend = self._detect_backend()
+        self._stop_event = threading.Event()
+        self._backends = self._detect_backends()
+        self._backend = self._backends[0] if self._backends else "none"
+        self.last_error: str = ""
 
     @staticmethod
-    def _detect_backend() -> str:
-        for name in ("pw-play", "paplay", "aplay", "ffplay", "afplay"):
-            if shutil.which(name):
-                return name
-        return "none"
+    def _detect_backends() -> list[str]:
+        return [name for name in ("pw-play", "paplay", "aplay", "ffplay", "afplay") if shutil.which(name)]
 
     @property
     def backend_name(self) -> str:
@@ -39,36 +49,23 @@ class LiveAudioPlayer:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
 
-    def _build_command(self, sample_rate: int, temp_wav: Path | None = None) -> list[str]:
-        if self._backend == "pw-play":
-            return ["pw-play", "--raw", "--rate", str(sample_rate), "--format", "s16", "--channels", "1", "-"]
-        if self._backend == "paplay":
-            return ["paplay", "--raw", f"--rate={sample_rate}", "--format=s16le", "--channels=1"]
-        if self._backend == "aplay":
-            return ["aplay", "-q", "-f", "S16_LE", "-r", str(sample_rate), "-c", "1", "-"]
-        if self._backend == "ffplay":
-            return [
-                "ffplay",
-                "-nodisp",
-                "-autoexit",
-                "-loglevel",
-                "quiet",
-                "-f",
-                "s16le",
-                "-ar",
-                str(sample_rate),
-                "-ac",
-                "1",
-                "-",
-            ]
-        if self._backend == "afplay" and temp_wav is not None:
+    @staticmethod
+    def _build_command(backend: str, temp_wav: Path | None = None) -> list[str]:
+        if backend == "pw-play":
+            return ["pw-play", "-"]
+        if backend == "paplay":
+            return ["paplay"]
+        if backend == "aplay":
+            return ["aplay", "-q", "-"]
+        if backend == "ffplay":
+            return ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error", "-"]
+        if backend == "afplay" and temp_wav is not None:
             return ["afplay", str(temp_wav)]
         return []
 
     def stop(self) -> None:
         """Immediately stop any active audio playback."""
-        proc: subprocess.Popen[bytes] | None
-        tmp: Path | None
+        self._stop_event.set()
         with self._lock:
             proc = self._proc
             tmp = self._temp_file
@@ -88,25 +85,24 @@ class LiveAudioPlayer:
             except Exception:
                 pass
 
-    def play(self, wav: np.ndarray, sample_rate: int = 24000, *, blocking: bool = False) -> tuple[bool, str]:
-        """Play *wav* directly from memory. Returns ``(started_ok, error_message)``."""
-        if self._backend == "none":
-            return False, "No audio backend found (install pipewire/pw-play, pulseaudio/paplay, aplay, or ffplay)."
-
-        self.stop()
-        pcm_bytes = wav_to_pcm16_bytes(wav)
+    def _run_backend(
+        self,
+        backend: str,
+        wav: np.ndarray,
+        wav_payload: bytes,
+        sample_rate: int,
+        *,
+        blocking: bool,
+    ) -> tuple[bool, str]:
         temp_wav: Path | None = None
-        use_stdin = self._backend != "afplay"
-
+        use_stdin = backend != "afplay"
         if not use_stdin:
-            fd, name = tempfile.mkstemp(prefix="tts_tui_", suffix=".wav")
-            import os
-
+            fd, name = tempfile.mkstemp(prefix="bommy_tui_", suffix=".wav")
             os.close(fd)
             temp_wav = Path(name)
             save_wav_24k_pcm16(temp_wav, wav, sample_rate=sample_rate)
 
-        cmd = self._build_command(sample_rate, temp_wav)
+        cmd = self._build_command(backend, temp_wav)
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -117,33 +113,32 @@ class LiveAudioPlayer:
         except Exception as exc:
             if temp_wav is not None:
                 temp_wav.unlink(missing_ok=True)
-            return False, f"{self._backend} failed to start: {exc}"
+            return False, f"{backend} failed to start: {exc}"
 
+        stop_event = threading.Event()
         with self._lock:
             self._proc = proc
             self._temp_file = temp_wav
+            self._stop_event = stop_event
 
-        err_holder: list[str] = []
+        outcome: dict[str, Any] = {"done": False, "rc": 0, "err": ""}
 
         def _worker() -> None:
             try:
-                if use_stdin and proc.stdin is not None:
-                    try:
-                        proc.stdin.write(pcm_bytes)
-                        proc.stdin.flush()
-                    except BrokenPipeError:
-                        pass
-                    finally:
-                        try:
-                            proc.stdin.close()
-                        except Exception:
-                            pass
-                _, stderr_b = proc.communicate()
-                if proc.returncode not in (0, -15, None) and stderr_b:
-                    err_holder.append(stderr_b.decode("utf-8", errors="replace").strip())
+                _, stderr_b = proc.communicate(input=wav_payload if use_stdin else None)
+                rc = proc.returncode
+                outcome["rc"] = rc
+                if not stop_event.is_set() and rc not in (0, -15, None):
+                    msg = stderr_b.decode("utf-8", errors="replace").strip() if stderr_b else f"exit code {rc}"
+                    outcome["err"] = f"{backend}: {msg}"
+                    self.last_error = outcome["err"]
             except Exception as exc:
-                err_holder.append(str(exc))
+                if not stop_event.is_set():
+                    outcome["rc"] = -1
+                    outcome["err"] = f"{backend}: {exc}"
+                    self.last_error = outcome["err"]
             finally:
+                outcome["done"] = True
                 with self._lock:
                     if self._proc is proc:
                         self._proc = None
@@ -160,8 +155,35 @@ class LiveAudioPlayer:
             self._thread = thread
         thread.start()
 
-        if blocking:
-            thread.join()
-            if err_holder:
-                return False, err_holder[0]
+        # Wait briefly in non-blocking mode so immediate daemon/device errors trigger fallback.
+        thread.join(timeout=None if blocking else 0.15)
+        if outcome["done"] and outcome["err"]:
+            return False, outcome["err"]
         return True, ""
+
+    def play(self, wav: np.ndarray, sample_rate: int = 24000, *, blocking: bool = False) -> tuple[bool, str]:
+        """Play *wav* directly from memory with backend fallback. Returns ``(ok, error_message)``."""
+        if not self._backends:
+            err = "No audio backend found (install pipewire/pw-play, pulseaudio/paplay, aplay, or ffplay)."
+            self.last_error = err
+            return False, err
+
+        self.stop()
+        self.last_error = ""
+        wav_payload = _wav_bytes(wav, sample_rate)
+        errors: list[str] = []
+
+        for backend in list(self._backends):
+            ok, err = self._run_backend(backend, wav, wav_payload, sample_rate, blocking=blocking)
+            if ok:
+                self._backend = backend
+                # Promote the working backend so future plays start immediately with it.
+                if self._backends[0] != backend:
+                    self._backends.remove(backend)
+                    self._backends.insert(0, backend)
+                return True, ""
+            errors.append(err)
+
+        combined = " | ".join(errors)
+        self.last_error = combined
+        return False, combined
