@@ -109,4 +109,4 @@ Pressing `Ctrl+C` stops active playback if audio is playing; pressing it again e
 
 ## License
 
-Released under the **MIT Non-Commercial License (MIT-NC)** — non-commercial use only. See [LICENSE](LICENSE) for details.
+Released under the **MIT + No Capture License (MITNC-1.1)** (`LicenseRef-MITNC-1.1`). See [LICENSE](LICENSE) for full terms.
