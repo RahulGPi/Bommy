@@ -29,7 +29,7 @@ The TUI and model summary information and architecture diagram are as follows:
     <tr><td>Architecture</td><td>Conditional Flow-Matching TTS (Matcha-TTS / OT-CFM) + ALBERT-base-v2 + Vocos-24kHz — 38.11M ONNX params (24.58M acoustic + 13.53M pretrained Vocos-24kHz)</td></tr>
     <tr><td>Audio Format</td><td>24 kHz mono PCM16, 100-bin log-mel spectrogram, <code>n_fft=1024</code>, <code>hop=256</code></td></tr>
     <tr><td>Model Size</td><td>148.07 MB (FP32 ONNX, opset 17)</td></tr>
-    <tr><td>Text Frontend</td><td>1,747-entry Indian English IPA lexicon, context-aware heteronym disambiguation (e.g. <code>live</code>), duration &amp; F₀ range clamping</td></tr>
+    <tr><td>Text Frontend</td><td>5,165-entry Indian English IPA lexicon, context-aware heteronym disambiguation (e.g. <code>live</code>), duration &amp; F₀ range clamping</td></tr>
     <tr><td>CPU Benchmark</td><td>Mean RTF <code>0.1587</code> (<code>p95 0.1750</code> / <code>max 0.1874</code> — <code>6.3×</code> real-time), load <code>0.425 s</code>, peak RSS <code>424.2 MB</code></td></tr>
   </tbody>
 </table>

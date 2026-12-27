@@ -10,6 +10,7 @@ import re
 from typing import Sequence
 
 from runtime.text_norm.g2p import (
+    PHONEME_TOKENS,
     PRONUNCIATION_LEXICON,
     _CONTRACTIONS,
     _SCAN_RE,
@@ -17,6 +18,7 @@ from runtime.text_norm.g2p import (
     _get_cmudict,
     _is_letter_name_a,
     fallback_word_to_ipa,
+    lookup_case_sensitive_override,
 )
 from runtime.text_norm.normalizer import normalize as normalize_text
 from runtime.phonemes import (
@@ -265,6 +267,11 @@ def _assign_heuristic_stress(phones: Sequence[str]) -> tuple[int, ...]:
 
 def word_to_ipa_and_stress(word: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
     """Convert a single word into parallel ``(ipa_phones, stress_ids)`` with lexical stress."""
+    # 0. Strictly case-sensitive word-read acronyms & mixed-case names (e.g. PAN, PIN, ISRO, RuPay)
+    cs = lookup_case_sensitive_override(word)
+    if cs is not None:
+        return cs, _assign_heuristic_stress(cs)
+
     key = word.lower().strip("'")
     if not key:
         return (), ()
@@ -327,6 +334,127 @@ def word_to_ipa_and_stress(word: str) -> tuple[tuple[str, ...], tuple[int, ...]]
     return ph, _assign_heuristic_stress(ph)
 
 
+# Syllable-paced ALBERT-aligned prosodic word plans for Priority 0 fixes and
+# long multi-syllable Indian cities/names (every phoneme validated in PHONEME_TOKENS).
+_ProsodicSyllable = tuple[str, tuple[str, ...], tuple[int, ...], tuple[int, ...]]
+_PROSODIC_WORD_PLANS: dict[str, tuple[_ProsodicSyllable, ...]] = {
+    "otp": (
+        ("oh", ("oʊ",), (STRESS_PRIMARY,), (WB_START,)),
+        ("tee", ("t", "i"), (STRESS_NONE, STRESS_SECONDARY), (WB_START, WB_END)),
+        ("pee", ("p", "i"), (STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_END)),
+    ),
+    "pune": (
+        ("poo", ("p", "u"), (STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_END)),
+        ("nay", ("n", "eɪ"), (STRESS_NONE, STRESS_SECONDARY), (WB_START, WB_END)),
+    ),
+    "kochi": (
+        ("co", ("k", "oʊ"), (STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_END)),
+        ("chi", ("tʃ", "i"), (STRESS_NONE, STRESS_SECONDARY), (WB_START, WB_END)),
+    ),
+    "gayathri": (
+        ("gaa", ("ɡ", "ɑ"), (STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_END)),
+        ("ya", ("j", "ʌ"), (STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_END)),
+        ("tree", ("t", "ɹ", "i"), (STRESS_NONE, STRESS_NONE, STRESS_SECONDARY), (WB_START, WB_INTERIOR, WB_END)),
+    ),
+    "gayatri": (
+        ("gaa", ("ɡ", "ɑ"), (STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_END)),
+        ("ya", ("j", "ʌ"), (STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_END)),
+        ("tree", ("t", "ɹ", "i"), (STRESS_NONE, STRESS_NONE, STRESS_SECONDARY), (WB_START, WB_INTERIOR, WB_END)),
+    ),
+    "thiruvananthapuram": (
+        ("thiru", ("t", "ɪ", "ɹ", "u"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_SECONDARY), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("vanantha", ("v", "ʌ", "n", "ʌ", "n", "t", "ɑ"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("puram", ("p", "ʊ", "ɹ", "ʌ", "m"), (STRESS_NONE, STRESS_SECONDARY, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+    "subrahmanyam": (
+        ("sub", ("s", "ʊ", "b"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE), (WB_START, WB_INTERIOR, WB_END)),
+        ("rah", ("ɹ", "ʌ"), (STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_END)),
+        ("manyam", ("m", "ʌ", "n", "j", "ʌ", "m"), (STRESS_NONE, STRESS_PRIMARY, STRESS_NONE, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+    "venkateswaran": (
+        ("venka", ("v", "ɛ", "ŋ", "k", "ʌ"), (STRESS_NONE, STRESS_SECONDARY, STRESS_NONE, STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("tesh", ("t", "eɪ", "ʃ"), (STRESS_NONE, STRESS_PRIMARY, STRESS_NONE), (WB_START, WB_INTERIOR, WB_END)),
+        ("waran", ("w", "ʌ", "ɹ", "ʌ", "n"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+    "balasubramanian": (
+        ("bala", ("b", "ɑ", "l", "ʌ"), (STRESS_NONE, STRESS_SECONDARY, STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("subra", ("s", "ʊ", "b", "ɹ", "ʌ"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("manian", ("m", "ʌ", "n", "j", "ʌ", "n"), (STRESS_NONE, STRESS_PRIMARY, STRESS_NONE, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+    "chhatrapati": (
+        ("chatra", ("tʃ", "ʌ", "t", "ɹ", "ʌ"), (STRESS_NONE, STRESS_PRIMARY, STRESS_NONE, STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("pati", ("p", "ʌ", "t", "i"), (STRESS_NONE, STRESS_SECONDARY, STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+    "sambhajinagar": (
+        ("sambha", ("s", "ʌ", "m", "b", "ɑ"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("ji", ("dʒ", "i"), (STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_END)),
+        ("nagar", ("n", "ʌ", "ɡ", "ʌ", "ɹ"), (STRESS_NONE, STRESS_SECONDARY, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+    "tiruchirappalli": (
+        ("tiru", ("t", "ɪ", "ɹ", "u"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_SECONDARY), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("chira", ("tʃ", "ɪ", "ɹ", "ɑ"), (STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_PRIMARY), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_END)),
+        ("palli", ("p", "ʌ", "l", "i"), (STRESS_NONE, STRESS_SECONDARY, STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+    "udhagamandalam": (
+        ("udha", ("ʊ", "d", "ʌ"), (STRESS_UNSTRESSED, STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_INTERIOR, WB_END)),
+        ("ga", ("ɡ", "ʌ"), (STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_END)),
+        ("mandalam", ("m", "ʌ", "n", "d", "ʌ", "l", "ʌ", "m"), (STRESS_NONE, STRESS_PRIMARY, STRESS_NONE, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE, STRESS_UNSTRESSED, STRESS_NONE), (WB_START, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_INTERIOR, WB_END)),
+    ),
+}
+
+_CASE_SENSITIVE_PROSODIC_PLANS: dict[str, tuple[_ProsodicSyllable, ...]] = {
+    "ISRO": (
+        ("is", ("ɪ", "s"), (STRESS_PRIMARY, STRESS_NONE), (WB_START, WB_END)),
+        ("ro", ("ɹ", "oʊ"), (STRESS_NONE, STRESS_UNSTRESSED), (WB_START, WB_END)),
+    ),
+}
+
+for _plan_map in (_PROSODIC_WORD_PLANS, _CASE_SENSITIVE_PROSODIC_PLANS):
+    for _pw, _syls in _plan_map.items():
+        for _alb_cue, _phs, _sts, _wbs in _syls:
+            assert len(_phs) == len(_sts) == len(_wbs) and len(_phs) > 0
+            _bad_p = [p for p in _phs if p not in PHONEME_TOKENS]
+            if _bad_p:
+                raise ValueError(f"Prosodic plan {_pw!r} has invalid phoneme(s): {_bad_p}")
+
+
+def _emit_prosodic_plan(
+    syllables: Sequence[_ProsodicSyllable],
+    *,
+    is_possessive: bool,
+    tok: SubwordTokenizer,
+    sp_space_id: int | None,
+    albert_ids: list[int],
+    raw_tokens: list[str],
+    raw_stresses: list[int],
+    raw_wbs: list[int],
+    raw_albert_idx: list[int],
+) -> None:
+    last_idx = len(syllables) - 1
+    for s_i, (alb_w, syl_ph, syl_st, syl_wb) in enumerate(syllables):
+        if is_possessive and s_i == last_idx:
+            alb_w = f"{alb_w}'s"
+            full_ph = _append_possessive_s(syl_ph)
+            extra = full_ph[len(syl_ph) :]
+            syl_ph = full_ph
+            syl_st = syl_st + tuple(STRESS_UNSTRESSED if p in VOWEL_IPA else STRESS_NONE for p in extra)
+            syl_wb = _word_boundary_seq(len(syl_ph))
+        sub_ids = list(tok.encode_piece(alb_w))
+        start_sub = len(albert_ids)
+        albert_ids.extend(sub_ids)
+        content_offsets = [k for k, sid in enumerate(sub_ids) if sp_space_id is None or sid != sp_space_id]
+        if not content_offsets:
+            content_offsets = [0]
+        n_sub = len(content_offsets)
+        n_ph = len(syl_ph)
+        for p_i, (ph, st, wb) in enumerate(zip(syl_ph, syl_st, syl_wb)):
+            c_idx = min((p_i * n_sub) // max(n_ph, 1), n_sub - 1)
+            raw_tokens.append(ph)
+            raw_stresses.append(st)
+            raw_wbs.append(wb)
+            raw_albert_idx.append(start_sub + content_offsets[c_idx])
+
+
 def _detect_sp_space_id(tok: SubwordTokenizer) -> int | None:
     """Detect standalone SentencePiece `'▁'` prefix token ID (e.g. 13 in ALBERT-base-v2)."""
     cached = getattr(tok, "_sp_space_id_cached", False)
@@ -381,7 +509,10 @@ def encode_text(
     raw_wbs: list[int] = []
     raw_albert_idx: list[int] = []
 
-    for idx, (kind, val) in enumerate(scanned):
+    idx = 0
+    n_scanned = len(scanned)
+    while idx < n_scanned:
+        kind, val = scanned[idx]
         if kind in ("punct", "ellipsis"):
             # ALBERT vocab lacks Unicode em-dash '—' (maps to <unk>); feed ',' for pause semantics
             alb_piece = "," if val == "—" else val
@@ -394,6 +525,7 @@ def encode_text(
             raw_stresses.append(STRESS_NONE)
             raw_wbs.append(WB_NONE)
             raw_albert_idx.append(start_sub)
+            idx += 1
         elif kind == "tag":
             cue = "," if val in ("[short_pause]", "[pause]") else "!"
             sub_ids = list(tok.encode_piece(cue))
@@ -405,6 +537,7 @@ def encode_text(
             raw_stresses.append(STRESS_NONE)
             raw_wbs.append(WB_NONE)
             raw_albert_idx.append(start_sub)
+            idx += 1
         else:
             norm_word = val.lower().strip("'")
             if norm_word in ("bommy", "bommy's"):
@@ -436,10 +569,71 @@ def encode_text(
                         raw_stresses.append(st)
                         raw_wbs.append(wb)
                         raw_albert_idx.append(start_sub + content_offsets[c_idx])
+                idx += 1
+                continue
+
+            # Expanded uppercase initialism sequence: "O T P" / "O T P's"
+            if (
+                idx + 2 < n_scanned
+                and scanned[idx][0] == "word"
+                and scanned[idx][1] == "O"
+                and scanned[idx + 1] == ("word", "T")
+                and scanned[idx + 2][0] == "word"
+                and scanned[idx + 2][1] in ("P", "P's")
+            ):
+                _emit_prosodic_plan(
+                    _PROSODIC_WORD_PLANS["otp"],
+                    is_possessive=(scanned[idx + 2][1] == "P's"),
+                    tok=tok,
+                    sp_space_id=sp_space_id,
+                    albert_ids=albert_ids,
+                    raw_tokens=raw_tokens,
+                    raw_stresses=raw_stresses,
+                    raw_wbs=raw_wbs,
+                    raw_albert_idx=raw_albert_idx,
+                )
+                idx += 3
+                continue
+
+            raw_stripped = val.strip("'")
+            cs_stem = raw_stripped[:-2] if raw_stripped.endswith("'s") and len(raw_stripped) > 2 else raw_stripped
+            if cs_stem in _CASE_SENSITIVE_PROSODIC_PLANS:
+                _emit_prosodic_plan(
+                    _CASE_SENSITIVE_PROSODIC_PLANS[cs_stem],
+                    is_possessive=raw_stripped.endswith("'s") and len(raw_stripped) > 2,
+                    tok=tok,
+                    sp_space_id=sp_space_id,
+                    albert_ids=albert_ids,
+                    raw_tokens=raw_tokens,
+                    raw_stresses=raw_stresses,
+                    raw_wbs=raw_wbs,
+                    raw_albert_idx=raw_albert_idx,
+                )
+                idx += 1
+                continue
+
+            is_poss = norm_word.endswith("'s") and len(norm_word) > 2
+            low_stem = norm_word[:-2] if is_poss else norm_word
+            if low_stem in _PROSODIC_WORD_PLANS:
+                _emit_prosodic_plan(
+                    _PROSODIC_WORD_PLANS[low_stem],
+                    is_possessive=is_poss,
+                    tok=tok,
+                    sp_space_id=sp_space_id,
+                    albert_ids=albert_ids,
+                    raw_tokens=raw_tokens,
+                    raw_stresses=raw_stresses,
+                    raw_wbs=raw_wbs,
+                    raw_albert_idx=raw_albert_idx,
+                )
+                idx += 1
                 continue
 
             if _is_letter_name_a(scanned, idx):
-                phones, stresses = ("eɪ",), (STRESS_PRIMARY,)
+                if val.lower() == "a's":
+                    phones, stresses = ("eɪ", "z"), (STRESS_PRIMARY, STRESS_NONE)
+                else:
+                    phones, stresses = ("eɪ",), (STRESS_PRIMARY,)
             else:
                 prev_word = ""
                 for j in range(idx - 1, -1, -1):
@@ -449,7 +643,7 @@ def encode_text(
                         prev_word = scanned[j][1]
                         break
                 next_word = ""
-                for j in range(idx + 1, len(scanned)):
+                for j in range(idx + 1, n_scanned):
                     if scanned[j][0] in ("punct", "ellipsis", "tag"):
                         break
                     if scanned[j][0] == "word":
@@ -461,6 +655,7 @@ def encode_text(
                 else:
                     phones, stresses = word_to_ipa_and_stress(val)
             if not phones:
+                idx += 1
                 continue
             sub_ids = list(tok.encode_piece(val))
             start_sub = len(albert_ids)
@@ -478,6 +673,7 @@ def encode_text(
                 raw_stresses.append(st)
                 raw_wbs.append(wb)
                 raw_albert_idx.append(start_sub + content_offsets[c_idx])
+            idx += 1
 
     sep_idx = len(albert_ids)
     albert_ids.append(int(tok.sep_token_id))

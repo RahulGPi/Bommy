@@ -149,6 +149,110 @@ PRONUNCIATION_LEXICON: dict[str, tuple[str, ...]] = (
     _load_lexicon() if LEXICON_PATH.exists() else {}
 )
 
+# Strictly case-sensitive word-read acronyms and mixed-case tech/program names.
+# Checked BEFORE lowercasing so ordinary lowercase English words (pan, pin, sim,
+# ram, cat, mat, gate, bits, sail, neat, ...) always stay standard CMUdict English.
+_CASE_SENSITIVE_RAW: dict[str, tuple[str, ...]] = {
+    "PAN": ("p", "æ", "n"),
+    "PIN": ("p", "ɪ", "n"),
+    "SIM": ("s", "ɪ", "m"),
+    "RAM": ("ɹ", "æ", "m"),
+    "ROM": ("ɹ", "ɑ", "m"),
+    "ISRO": ("ɪ", "s", "ɹ", "oʊ"),
+    "BHIM": ("b", "i", "m"),
+    "AIIMS": ("eɪ", "m", "z"),
+    "NAAC": ("n", "æ", "k"),
+    "NITI": ("n", "i", "t", "i"),
+    "ONDC": ("oʊ", "ɛ", "n", "d", "i", "s", "i"),
+    "OCEN": ("oʊ", "s", "ɛ", "n"),
+    "ABHA": ("ɑ", "b", "ɑ"),
+    "NEAT": ("n", "i", "t"),
+    "SWAYAM": ("s", "w", "ʌ", "j", "ʌ", "m"),
+    "DIKSHA": ("d", "i", "k", "ʃ", "ɑ"),
+    "UMANG": ("ʊ", "m", "ʌ", "ŋ", "ɡ"),
+    "AGMARK": ("æ", "ɡ", "m", "ɑ", "ɹ", "k"),
+    "AYUSH": ("ɑ", "j", "ʊ", "ʃ"),
+    "MGNREGA": ("m", "ʌ", "n", "ɹ", "eɪ", "ɡ", "ɑ"),
+    "BITS": ("b", "ɪ", "t", "s"),
+    "GATE": ("ɡ", "eɪ", "t"),
+    "NEET": ("n", "i", "t"),
+    "CAT": ("k", "æ", "t"),
+    "XAT": ("z", "æ", "t"),
+    "MAT": ("m", "æ", "t"),
+    "CLAT": ("k", "l", "æ", "t"),
+    "AFCAT": ("æ", "f", "k", "æ", "t"),
+    "NOTA": ("n", "oʊ", "t", "ɑ"),
+    "TRAI": ("t", "ɹ", "aɪ"),
+    "GAIL": ("ɡ", "eɪ", "l"),
+    "SAIL": ("s", "eɪ", "l"),
+    "BHEL": ("b", "eɪ", "l"),
+    "JSON": ("dʒ", "eɪ", "s", "ʌ", "n"),
+    "YAML": ("j", "æ", "m", "ʌ", "l"),
+    "JPEG": ("dʒ", "eɪ", "p", "ɛ", "ɡ"),
+    "WAV": ("w", "eɪ", "v"),
+    "FLAC": ("f", "l", "æ", "k"),
+    "CRED": ("k", "ɹ", "ɛ", "d"),
+    "OYO": ("oʊ", "j", "oʊ"),
+    "INOX": ("aɪ", "n", "ɑ", "k", "s"),
+    "SEZ": ("ɛ", "s", "i", "z", "i"),
+    "NIFTY": ("n", "ɪ", "f", "t", "i"),
+    "SENSEX": ("s", "ɛ", "n", "s", "ɛ", "k", "s"),
+    "DEMAT": ("d", "i", "m", "æ", "t"),
+    "COVID": ("k", "oʊ", "v", "ɪ", "d"),
+    "ONNX": ("ɑ", "n", "ɪ", "k", "s"),
+    "NASA": ("n", "æ", "s", "ʌ"),
+    "UNESCO": ("j", "u", "n", "ɛ", "s", "k", "oʊ"),
+    "FASTag": ("f", "ɑ", "s", "t", "æ", "ɡ"),
+    "RuPay": ("ɹ", "u", "p", "eɪ"),
+    "DigiLocker": ("d", "ɪ", "dʒ", "i", "l", "ɑ", "k", "ɝ"),
+    "CoWIN": ("k", "oʊ", "w", "ɪ", "n"),
+    "eSanjeevani": ("i", "s", "ʌ", "n", "dʒ", "i", "v", "ʌ", "n", "i"),
+    "SaaS": ("s", "æ", "s"),
+    "PaaS": ("p", "æ", "s"),
+    "IaaS": ("aɪ", "æ", "s"),
+    "PyTorch": ("p", "aɪ", "t", "ɔ", "ɹ", "tʃ"),
+    "WiFi": ("w", "aɪ", "f", "aɪ"),
+    "VoLTE": ("v", "oʊ", "l", "t", "i"),
+    "iPhone": ("aɪ", "f", "oʊ", "n"),
+    "iPad": ("aɪ", "p", "æ", "d"),
+    "macOS": ("m", "æ", "k", "oʊ", "ɛ", "s"),
+    "WhatsApp": ("w", "ɑ", "t", "s", "æ", "p"),
+    "YouTube": ("j", "u", "t", "u", "b"),
+    "LinkedIn": ("l", "ɪ", "ŋ", "k", "t", "ɪ", "n"),
+    "GitHub": ("ɡ", "ɪ", "t", "h", "ʌ", "b"),
+    "HuggingFace": ("h", "ʌ", "ɡ", "ɪ", "ŋ", "f", "eɪ", "s"),
+    "ChatGPT": ("tʃ", "æ", "t", "dʒ", "i", "p", "i", "t", "i"),
+    "OpenAI": ("oʊ", "p", "ʌ", "n", "eɪ", "aɪ"),
+    "DeepSeek": ("d", "i", "p", "s", "i", "k"),
+}
+
+for _cs_word, _cs_phones in _CASE_SENSITIVE_RAW.items():
+    _cs_bad = [p for p in _cs_phones if p not in PHONEME_TOKENS]
+    if _cs_bad:
+        raise ValueError(
+            f"CASE_SENSITIVE_OVERRIDES entry {_cs_word!r} contains out-of-inventory phoneme(s): {_cs_bad}"
+        )
+
+CASE_SENSITIVE_OVERRIDES: dict[str, tuple[str, ...]] = dict(_CASE_SENSITIVE_RAW)
+
+
+def lookup_case_sensitive_override(word: str) -> tuple[str, ...] | None:
+    """Exact-case lookup for word-read acronyms & mixed-case names (+ 's / plural s)."""
+    raw = word.strip("'")
+    if not raw:
+        return None
+    if raw in CASE_SENSITIVE_OVERRIDES:
+        return CASE_SENSITIVE_OVERRIDES[raw]
+    if raw.endswith("'s") and len(raw) > 2:
+        stem = raw[:-2]
+        if stem in CASE_SENSITIVE_OVERRIDES:
+            return _append_possessive_s(CASE_SENSITIVE_OVERRIDES[stem])
+    if raw.endswith("s") and len(raw) > 2:
+        stem = raw[:-1]
+        if stem in CASE_SENSITIVE_OVERRIDES:
+            return _append_possessive_s(CASE_SENSITIVE_OVERRIDES[stem])
+    return None
+
 
 @lru_cache(maxsize=1)
 def _get_cmudict() -> dict[str, list[list[str]]]:
@@ -350,6 +454,11 @@ def fallback_word_to_ipa(word: str) -> tuple[str, ...]:
 
 def word_to_ipa(word: str) -> tuple[str, ...]:
     """Convert a single alphabetic/apostrophe word into closed-inventory IPA phonemes."""
+    # 0. Strictly case-sensitive word-read acronyms & mixed-case names (e.g. PAN, PIN, ISRO, RuPay)
+    cs = lookup_case_sensitive_override(word)
+    if cs is not None:
+        return cs
+
     key = word.lower().strip("'")
     if not key:
         return ()
@@ -416,10 +525,11 @@ def _is_letter_name_a(
     phrases like ``a flat``, ``a cold coffee``, and ``a U P I app``).
     """
     kind, val = items[idx]
-    if kind != "word" or val.lower() != "a":
+    low = val.lower()
+    if kind != "word" or low not in ("a", "a's"):
         return False
 
-    is_lower = val.islower()
+    is_lower = val[0].islower()
 
     def _is_matching_letter(tok_kind: str, tok_val: str) -> bool:
         if tok_kind != "word":
@@ -483,7 +593,10 @@ def text_to_tokens(
             tokens.append(val)
             prev_was_word = False
         else:
-            phones = ("eɪ",) if _is_letter_name_a(scanned, idx) else word_to_ipa(val)
+            if _is_letter_name_a(scanned, idx):
+                phones = ("eɪ", "z") if val.lower() == "a's" else ("eɪ",)
+            else:
+                phones = word_to_ipa(val)
             if not phones:
                 continue
             if prev_was_word:

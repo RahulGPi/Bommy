@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import re
 
-from runtime.text_norm.lexicon import DEFAULT_LEXICON, PronunciationLexicon
+from runtime.text_norm.lexicon import (
+    DEFAULT_LEXICON,
+    MIXED_CASE_EXPANSIONS,
+    WORD_READ_ACRONYMS,
+    PronunciationLexicon,
+)
 from runtime.text_norm.numbers import (
     decimal_to_indian_words,
     expand_currency,
@@ -147,12 +152,66 @@ def _expand_units(text: str) -> str:
     return text
 
 
+_SPECIAL_ACRONYM_KEYS = sorted(MIXED_CASE_EXPANSIONS.keys(), key=len, reverse=True)
+_SPECIAL_ACRONYM_RE = re.compile(
+    "|".join(
+        r"(?<![A-Za-z0-9])C\+\+(?![A-Za-z0-9+])"
+        if k == "C++"
+        else rf"(?<![A-Za-z0-9]){re.escape(k)}('s|s)?(?![A-Za-z0-9])"
+        for k in _SPECIAL_ACRONYM_KEYS
+    )
+)
+_ADJ_ACRONYM_RE = re.compile(r"\b([A-Z]{2,})('s|s)?\s+(?=[A-Z]{2,}(?:'s|s)?\b)")
+_NEXT_ACRONYM_RE = re.compile(r"([A-Z]{2,})('s|s)?\b")
+
+
+def _expand_special_acronyms(text: str) -> str:
+    """Expand mixed-case, alphanumeric, and symbol acronyms case-sensitively."""
+
+    def _repl(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if raw == "C++":
+            return MIXED_CASE_EXPANSIONS["C++"]
+        suffix = ""
+        base = raw
+        if raw.endswith("'s"):
+            base, suffix = raw[:-2], "'s"
+        elif raw.endswith("s") and raw not in MIXED_CASE_EXPANSIONS:
+            base, suffix = raw[:-1], "s"
+        expanded = MIXED_CASE_EXPANSIONS.get(base)
+        if expanded is None:
+            return raw
+        if suffix in ("'s", "s"):
+            return f"{expanded}'s" if suffix == "'s" else f"{expanded}s"
+        return expanded
+
+    return _SPECIAL_ACRONYM_RE.sub(_repl, text)
+
+
 def _expand_acronyms(text: str, lexicon: PronunciationLexicon) -> str:
-    """Spell curated uppercase initialisms letter-by-letter (e.g. UPI -> U P I)."""
+    """Separate adjacent uppercase acronyms and spell curated initialisms letter-by-letter."""
+    known_all = lexicon.acronyms | WORD_READ_ACRONYMS
+    if not known_all:
+        return text
+
+    # 1. Insert a comma boundary between adjacent uppercase acronyms (e.g. "UPI OTP" -> "UPI, OTP")
+    def _repl_adj(match: re.Match[str]) -> str:
+        first_base = match.group(1)
+        next_match = _NEXT_ACRONYM_RE.match(text, match.end())
+        if next_match is None:
+            return match.group(0)
+        second_base = next_match.group(1)
+        if first_base in known_all and second_base in known_all:
+            suffix = match.group(2) or ""
+            return f"{first_base}{suffix}, "
+        return match.group(0)
+
+    text = _ADJ_ACRONYM_RE.sub(_repl_adj, text)
+
     if not lexicon.acronyms:
         return text
 
-    # Match uppercase tokens of length >= 2 (optional possessive 's or plural s)
+    # 2. Match uppercase tokens of length >= 2 (optional possessive 's or plural s)
     pattern = re.compile(r"\b([A-Z]{2,})('s|s)?\b")
 
     def _repl(match: re.Match[str]) -> str:
@@ -260,6 +319,9 @@ def normalize(
 
     # 8. Expand numeric units (preserving casual 'sec')
     out = _expand_units(out)
+
+    # 8b. Expand mixed-case / alphanumeric / symbol acronyms before plain-number rules
+    out = _expand_special_acronyms(out)
 
     # 9. Expand standalone ordinals, Indian scale numbers, and plain numbers
     out = expand_ordinals(out)
