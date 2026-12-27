@@ -1,4 +1,7 @@
-# Bommy
+<div align="center">
+  <img src="logo.png" alt="Bommy Logo" width="180" />
+  <h1>Bommy</h1>
+</div>
 
 ## Introduction
 
